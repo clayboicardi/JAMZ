@@ -1,8 +1,11 @@
 package org.akanework.gramophone.logic.ui
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
+import androidx.media3.common.util.Log
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaNotification
@@ -13,6 +16,7 @@ import org.akanework.gramophone.R
 import org.akanework.gramophone.logic.utils.exoplayer.oem.xiaomi.IsLandHelp
 
 var isManualNotificationUpdate = false
+private const val TAG = "MeiZuLyricsMNP"
 private const val FLAG_ALWAYS_SHOW_TICKER = 0x01000000
 private const val FLAG_ONLY_UPDATE_TICKER = 0x02000000
 
@@ -67,10 +71,25 @@ class MeiZuLyricsMediaNotificationProvider(
         return inner.createNotification(
             mediaSession, customLayout, actionFactory
         ) {
-            onNotificationChangedCallback.onNotificationChanged(it.also {
-                if (ticker != null)
-                    it.applyNotificationFlags(true, false)
-            })
+            try {
+                onNotificationChangedCallback.onNotificationChanged(it.also {
+                    if (ticker != null)
+                        it.applyNotificationFlags(true, false)
+                })
+            } catch (e: IllegalStateException) {
+                // This callback fires asynchronously once artwork has loaded, and media3 re-enters
+                // startForeground() synchronously from it. If the app is in the background by then
+                // (e.g. skipping tracks from the lock screen / notification while the FGS had been
+                // stopped), the system throws ForegroundServiceStartNotAllowedException and,
+                // unlike the synchronous path, media3 does not catch it here
+                // (androidx/media#3270, fixed upstream in media3 1.11.0). Swallow it: the next
+                // player event will post an up-to-date notification anyway.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    e is ForegroundServiceStartNotAllowedException
+                ) {
+                    Log.w(TAG, "Failed to start foreground from async notification update", e)
+                } else throw e
+            }
         }.also {
             if (ticker != null || isManualNotificationUpdate)
                 it.applyNotificationFlags(ticker != null, isManualNotificationUpdate)
