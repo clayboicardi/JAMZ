@@ -99,6 +99,8 @@ class ExperimentalSettingsFragment : BasePreferenceFragment() {
                             )
                         )
                         type = "text/plain"
+                        // Implicit grants for ACTION_SEND go away in Android 18; grant explicitly.
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     val shareIntent = Intent.createChooser(sendIntent, null)
                     startActivity(shareIntent)
