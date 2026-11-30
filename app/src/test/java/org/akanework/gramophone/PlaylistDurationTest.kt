@@ -63,6 +63,31 @@ class PlaylistDurationTest {
     }
 
     @Test
+    fun xspfWithExtensionsKeepsItsEntries() {
+        // tagDeepToUtf8() used to read past </extension>, failing the whole playlist
+        val dir = tmp.newFolder()
+        val out = File(dir, "list.xspf")
+        out.writeText("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <playlist version="1" xmlns="http://xspf.org/ns/0/">
+              <title>Mix</title>
+              <extension application="http://example.com/app"><foo a="1">bar</foo></extension>
+              <trackList>
+                <track>
+                  <location>a.flac</location>
+                  <extension application="http://example.com/app"><x/></extension>
+                </track>
+                <track><location>b.flac</location></track>
+              </trackList>
+            </playlist>
+        """.trimIndent())
+        val read = PlaylistSerializer.read(out)
+        assertEquals("Mix", read.title)
+        assertEquals(listOf("a.flac", "b.flac"),
+            read.entries.map { it.locations.first().lastPathSegment })
+    }
+
+    @Test
     fun m3uLocationsAreDecodedOnlyOnce() {
         // "%2520" decodes to the literal file name "song%20mix.flac", not "song mix.flac"
         val dir = tmp.newFolder()

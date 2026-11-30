@@ -1106,6 +1106,9 @@ object PlaylistSerializer {
                 XmlPullParser.DOCDECL -> xmlSerializer.docdecl(text)
                 else -> {}
             }
+            // END_TAG reports the same depth as its START_TAG: stop on our own closing tag, as
+            // documented above, instead of moving past it
+            if (eventType == XmlPullParser.END_TAG && depth == startDepth) break
             nextToken()
         }
         xmlSerializer.flush()
