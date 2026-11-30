@@ -407,7 +407,7 @@ object PlaylistSerializer {
                                         sdf.parse(match.groupValues[1] + tz)!!
                                     }
                                 }
-                                dateCreatedUtc = dateObj.time
+                                dateCreatedUtc = dateObj.time / 1000L // seconds, like the O+ branch
                                 timezoneOffsetSecs = (@Suppress("deprecation") dateObj
                                     .timezoneOffset) * 60
                             }
