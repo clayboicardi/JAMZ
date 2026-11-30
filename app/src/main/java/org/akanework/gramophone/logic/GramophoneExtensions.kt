@@ -783,20 +783,33 @@ fun queueWithTitle(mediaItems: List<MediaItem>, mqTitle: String?): List<MediaIte
 //        Log.d("queueWithTitle", "we have a title already, id: ${firstMediaItem.mediaId}")
 //    }
     val newFirstMediaItem = firstMediaItem.buildUpon()
-        .setMediaId("mq_title:$mqTitle:"+firstMediaItem.mediaId)
+        .setMediaId(queueTitleMediaId(mqTitle, firstMediaItem.mediaId))
         .build()
     return listOf(newFirstMediaItem) + mediaItems.drop(1)
 }
+
+private const val QUEUE_TITLE_PREFIX = "mq_title:"
+
+/**
+ * Embed a queue title in a media id. The title is URI-encoded so a ':' in it (common in album and
+ * playlist names) can't be confused with the separator; the wrapped id itself may contain ':'.
+ */
+fun queueTitleMediaId(title: String?, mediaId: String): String =
+    QUEUE_TITLE_PREFIX + Uri.encode(title ?: "") + ":" + mediaId
+
+/** The plain media id without any embedded queue title, e.g. for looking items up. */
+fun stripQueueTitle(mediaId: String): String =
+    if (mediaId.startsWith(QUEUE_TITLE_PREFIX))
+        mediaId.removePrefix(QUEUE_TITLE_PREFIX).substringAfter(":")
+    else mediaId
 
 /**
  * Parse the queue title and the media id from a media item.
  */
 fun parseQueueTitle(mediaItem: MediaItem): Pair<String, String?> {
-    return if (mediaItem.mediaId.startsWith("mq_title")) {
-        var title = mediaItem.mediaId.substringAfter("mq_title:")
-        val mediaId = title.substringAfter(":")
-        title = title.substringBefore(":")
-        Pair(mediaId, title)
+    return if (mediaItem.mediaId.startsWith(QUEUE_TITLE_PREFIX)) {
+        val rest = mediaItem.mediaId.removePrefix(QUEUE_TITLE_PREFIX)
+        Pair(rest.substringAfter(":"), Uri.decode(rest.substringBefore(":")))
     } else {
         Pair(mediaItem.mediaId, null)
     }

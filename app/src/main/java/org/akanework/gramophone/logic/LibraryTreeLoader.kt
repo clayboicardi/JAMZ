@@ -79,12 +79,12 @@ class LibraryTreeLoader(
     private fun mapDomainItemToMediaItem(item: Any): MediaItem? {
         return when (item) {
             is Album -> createFolderItem(
-                "mq_title:${item.title}:album_${item.id}", item.title ?: "", MediaMetadata.MEDIA_TYPE_ALBUM,
+                queueTitleMediaId(item.title, "album_${item.id}"), item.title ?: "", MediaMetadata.MEDIA_TYPE_ALBUM,
                 subtitle = item.albumArtist ?: item.songList.firstOrNull()?.mediaMetadata?.artist?.toString(),
                 artworkUri = item.cover, isPlayable = item.songList.isNotEmpty(), isBrowsable = false
             )
             is Artist -> createFolderItem(
-                "mq_title:${item.title}:artist_${item.title}", item.title ?: "", MediaMetadata.MEDIA_TYPE_ARTIST,
+                queueTitleMediaId(item.title, "artist_${item.title}"), item.title ?: "", MediaMetadata.MEDIA_TYPE_ARTIST,
                 subtitle = context.resources.getQuantityString(R.plurals.songs, item.songList.size, item.songList.size),
                 artworkUri = item.albumList.firstOrNull()?.cover, isPlayable = item.songList.isNotEmpty(), isBrowsable = false
             )
@@ -104,20 +104,20 @@ class LibraryTreeLoader(
                     is uk.akane.libphonograph.dynamicitem.Favorite -> "playlist_favorite"
                     else -> "playlist_${item.id}"
                 }
-                createFolderItem("mq_title:${title}:$id", title, MediaMetadata.MEDIA_TYPE_PLAYLIST, artworkUri = icon, isPlayable = item.songList.isNotEmpty(), isBrowsable = false)
+                createFolderItem(queueTitleMediaId(title, "$id"), title, MediaMetadata.MEDIA_TYPE_PLAYLIST, artworkUri = icon, isPlayable = item.songList.isNotEmpty(), isBrowsable = false)
             }
             is Genre -> createFolderItem(
-                "mq_title:${item.title}:genre_${item.id}", item.title ?: context.getString(R.string.unknown_genre), MediaMetadata.MEDIA_TYPE_GENRE,
+                queueTitleMediaId(item.title, "genre_${item.id}"), item.title ?: context.getString(R.string.unknown_genre), MediaMetadata.MEDIA_TYPE_GENRE,
                 subtitle = context.resources.getQuantityString(R.plurals.songs, item.songList.size, item.songList.size),
                 isPlayable = item.songList.isNotEmpty(), isBrowsable = false, artworkUri = null
             )
             is Date -> createFolderItem(
-                "mq_title:${item.title}:date_${item.id}", item.title ?: context.getString(R.string.unknown_year), MediaMetadata.MEDIA_TYPE_YEAR,
+                queueTitleMediaId(item.title, "date_${item.id}"), item.title ?: context.getString(R.string.unknown_year), MediaMetadata.MEDIA_TYPE_YEAR,
                 subtitle = context.resources.getQuantityString(R.plurals.songs, item.songList.size, item.songList.size),
                 isPlayable = item.songList.isNotEmpty(), isBrowsable = false, artworkUri = null
             )
             is FileNode -> createFolderItem(
-                "mq_title:${item.folderName}:folder_${item.folderName}", item.folderName, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+                queueTitleMediaId(item.folderName, "folder_${item.folderName}"), item.folderName, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
                 subtitle = context.resources.getQuantityString(R.plurals.items, item.folderList.size + item.songList.size, item.folderList.size + item.songList.size),
                 isPlayable = item.songList.isNotEmpty() || item.folderList.isNotEmpty(), isBrowsable = false
             )
@@ -237,7 +237,9 @@ class LibraryTreeLoader(
         ViewPager2Adapter.Companion.Tab.FileSystem -> "detailed_folders"
     }
 
-    fun getItem(mediaId: String): ListenableFuture<LibraryResult<MediaItem>> = scope.future(Dispatchers.Default) {
+    fun getItem(advertisedId: String): ListenableFuture<LibraryResult<MediaItem>> = scope.future(Dispatchers.Default) {
+        // getChildren() advertises ids wrapped with a queue title; look up the plain id
+        val mediaId = stripQueueTitle(advertisedId)
         try {
             val item = getCategoryItem(mediaId) ?: when {
                     mediaId.startsWith("album_") -> {
