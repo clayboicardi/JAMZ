@@ -84,7 +84,8 @@ class LibraryTreeLoader(
                 artworkUri = item.cover, isPlayable = item.songList.isNotEmpty(), isBrowsable = false
             )
             is Artist -> createFolderItem(
-                queueTitleMediaId(item.title, "artist_${item.title}"), item.title ?: "", MediaMetadata.MEDIA_TYPE_ARTIST,
+                // by id: artists without artist metadata have a null title
+                queueTitleMediaId(item.title, "artist_${item.id}"), item.title ?: "", MediaMetadata.MEDIA_TYPE_ARTIST,
                 subtitle = context.resources.getQuantityString(R.plurals.songs, item.songList.size, item.songList.size),
                 artworkUri = item.albumList.firstOrNull()?.cover, isPlayable = item.songList.isNotEmpty(), isBrowsable = false
             )
@@ -132,8 +133,8 @@ class LibraryTreeLoader(
                 Triple(app.reader.songListFlow.first().filter { it.mediaMetadata.albumId == id }, LibraryAdapterTypes.ALBUM_SONGS, false)
             }
             parentId.startsWith("artist_") -> {
-                val name = parentId.removePrefix("artist_")
-                Triple(app.reader.songListFlow.first().filter { it.mediaMetadata.artist?.toString() == name }, LibraryAdapterTypes.ARTIST_SONGS, false)
+                val id = parentId.removePrefix("artist_").toLongOrNull()
+                Triple(app.reader.artistListFlow.first().find { it.id == id }?.songList ?: emptyList(), LibraryAdapterTypes.ARTIST_SONGS, false)
             }
             parentId.startsWith("genre_") -> {
                 val id = parentId.removePrefix("genre_").toLongOrNull()
@@ -246,8 +247,8 @@ class LibraryTreeLoader(
                         app.reader.albumListFlow.first().find { it.id == id }?.let { mapDomainItemToMediaItem(it) }
                     }
                     mediaId.startsWith("artist_") -> {
-                        val name = mediaId.removePrefix("artist_")
-                        app.reader.artistListFlow.first().find { it.title == name }?.let { mapDomainItemToMediaItem(it) }
+                        val id = mediaId.removePrefix("artist_").toLongOrNull()
+                        app.reader.artistListFlow.first().find { it.id == id }?.let { mapDomainItemToMediaItem(it) }
                     }
                     mediaId.startsWith("genre_") -> {
                         val id = mediaId.removePrefix("genre_").toLongOrNull()
