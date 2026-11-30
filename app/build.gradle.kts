@@ -260,7 +260,7 @@ android {
 }
 
 resourcePlaceholders {
-    files.set(listOf("xml/shortcuts.xml"))
+    files.set(listOf("xml/shortcuts.xml", "xml/searchable.xml"))
 }
 
 kotlin {
