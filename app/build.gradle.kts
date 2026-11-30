@@ -255,6 +255,8 @@ android {
         includeInBundle = false
     }
     testOptions.unitTests.isIncludeAndroidResources = true
+    // Robolectric's SDK 36+ sandbox reflects into jdk.internal.access on JDK 17+
+    testOptions.unitTests.all { it.jvmArgs("--add-opens=java.base/jdk.internal.access=ALL-UNNAMED") }
 }
 
 resourcePlaceholders {
