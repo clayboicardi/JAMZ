@@ -70,3 +70,8 @@
     onMoreData(...);
     onCanWriteMoreData(...);
 }
+
+# ealvatag (JAudioTagger fork) used by FlacTagManager for the tag card / tag editor: it resolves
+# frame bodies and field handlers reflectively by class name, which R8 can't see.
+-keep class ealvatag.** { *; }
+-dontwarn ealvatag.**
