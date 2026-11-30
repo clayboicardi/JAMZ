@@ -261,7 +261,11 @@ class GramophonePlaybackService : MediaLibraryService(), MediaSessionService.Lis
         setMediaNotificationProvider(
             MeiZuLyricsMediaNotificationProvider(this) { lastSentHighlightedLyric }
         )
-        setForegroundServiceTimeoutMs(120000)
+        // Stay in the foreground for the maximum (10 min) after pausing. Android 17 blocks audio
+        // playback and audio focus for apps with no visible activity and no running FGS, and
+        // restarting the FGS from the background (lock screen / notification play) is not always
+        // allowed. Google's guidance is to keep the mediaPlayback FGS through pauses < 10 min.
+        setForegroundServiceTimeoutMs(DEFAULT_FOREGROUND_SERVICE_TIMEOUT_MS)
         setShowNotificationForEmptyPlayer(SHOW_NOTIFICATION_FOR_EMPTY_PLAYER_AFTER_STOP_OR_ERROR)
         FgsFailedNotification.ensureChannel(this)
         customCommands =
