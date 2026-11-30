@@ -63,6 +63,16 @@ class PlaylistDurationTest {
     }
 
     @Test
+    fun m3uLocationsAreDecodedOnlyOnce() {
+        // "%2520" decodes to the literal file name "song%20mix.flac", not "song mix.flac"
+        val dir = tmp.newFolder()
+        val out = File(dir, "list.m3u")
+        out.writeText("#EXTM3U\nsong%2520mix.flac\n")
+        assertEquals(File(dir, "song%20mix.flac").path,
+            PlaylistSerializer.read(out).entries.single().locations.first().path)
+    }
+
+    @Test
     fun searchSuggestionPathsMatchDespiteLeadingSlash() {
         val q = Uri.parse("content://com.clayboi.player.search/search_suggest_query/abc?limit=5")
         assertTrue(isSuggestPath(q, "search_suggest_query"))

@@ -126,8 +126,8 @@ object PlaylistSerializer {
                             }
                             false
                         }
-                        val uriLine = Uri.decode(it)
-                        val link = listOf(Entry.parseUri(outFile, uriLine))
+                        // parseUri() does the decoding; decoding here too mangled names with '%'
+                        val link = listOf(Entry.parseUri(outFile, it))
                         val durationSeconds = extInfMatch?.groupValues?.get(1)?.toLongOrNull()
                         val tvKeys = extInfMatch?.groupValues?.get(2)?.let {
                             tvKeysRegex.findAll(it).map { match ->
