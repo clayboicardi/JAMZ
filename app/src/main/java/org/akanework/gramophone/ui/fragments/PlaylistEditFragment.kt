@@ -300,36 +300,39 @@ class PlaylistEditFragment : BaseFragment(false) {
         }
         launch {
             mainActivity.reader.pathMapFlow.drop(1).collectLatest { pathMap ->
-                // Keep using the old readback set because it will be a superset of current
-                // entries, because there's no way to add new songs.
-                val oldRendered = renderedEntries
-                readback.entries.forEach {
-                    rendered[it] = it.resolveMediaItem(pathMap) ?: (if (rendered[it]!!
-                            .mediaId.startsWith("Missing:")) rendered[it]!! else
-                        MediaItem.Builder().setMediaId("Missing:${it.locations.firstOrNull()}")
-                            .setUri(it.locations.firstOrNull())
-                            .setMediaMetadata(MediaMetadata.Builder()
-                                .setTitle("${it.locations.firstOrNull()?.lastPathSegment}")
-                                .setArtist("${it.locations.firstOrNull()}")
-                                .build())
-                            .build())
-                }
-                val renderedFinal = rendered.toMap()
                 while (true) {
+                    // renderedEntries is keyed by the current entries (user edits only move or
+                    // remove them). updateFromMediaItem() copies metadata, and possibly a new
+                    // location, into each Entry, which changes its data-class identity, so the
+                    // rendered map has to be re-keyed by the updated entries; otherwise
+                    // getItem()'s lookup fails after the first library change.
                     val entriesTmp = entries.value
+                    val oldRendered = renderedEntries
+                    val updatedEntries = entriesTmp.second.entries.map {
+                        it.updateFromMediaItem(pathMap)
+                    }
+                    val renderedFinal = hashMapOf<PlaylistSerializer.Entry, MediaItem>()
                     val oldGlued = entriesTmp.second.entries.map { oldRendered[it]!! }
-                    val newGlued = entriesTmp.second.entries.map { renderedFinal[it]!! }
+                    val newGlued = entriesTmp.second.entries.mapIndexed { i, it ->
+                        val old = oldRendered[it]!!
+                        (it.resolveMediaItem(pathMap) ?: (if (old.mediaId.startsWith("Missing:"))
+                            old else
+                            MediaItem.Builder().setMediaId("Missing:${it.locations.firstOrNull()}")
+                                .setUri(it.locations.firstOrNull())
+                                .setMediaMetadata(MediaMetadata.Builder()
+                                    .setTitle("${it.locations.firstOrNull()?.lastPathSegment}")
+                                    .setArtist("${it.locations.firstOrNull()}")
+                                    .build())
+                                .build())).also { item -> renderedFinal[updatedEntries[i]] = item }
+                    }
                     val diffs = oldGlued.mapIndexedNotNull { i, old ->
                         if (old == newGlued[i])
                             null
                         else i
                     }
                     // keep same generation number as this isn't a user triggered edit
-                    val newEntries = entriesTmp.first to entriesTmp.second.let { playlist ->
-                        playlist.copy(entries = playlist.entries.map {
-                            it.updateFromMediaItem(pathMap)
-                        })
-                    }
+                    val newEntries = entriesTmp.first to entriesTmp.second.copy(
+                        entries = updatedEntries)
                     val doBreak = withContext(Dispatchers.Main) {
                         if (entries.value.first == entriesTmp.first) {
                             entries.value = newEntries
