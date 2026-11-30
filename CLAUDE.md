@@ -97,6 +97,10 @@ The 31-band parametric EQ was built in Sessions 1-4 (see `Session Blueprints/HAN
 - **ProGuard:** Keep rules in `app/proguard-rules.pro` for all EQ classes
 - **ANR fix:** `allowDiskAccessInStrictMode` wraps all disk I/O in onCreate + `window.decorView.post {}` defers 31-band grid creation and BiquadFilter instantiation to after activity transition completes
 - **StrictMode pattern:** Any new Activity must wrap SharedPreferences and layout inflation disk I/O with `allowDiskAccessInStrictMode` (from `GramophoneExtensions.kt`), otherwise debug StrictMode dialogs cascade into ANR
+- **Startup:** `GramophoneRenderFactory` calls `ParametricEqProcessor.loadSavedConfig()` — the processor must not depend on the EQ screen having been opened
+- **Format changes:** DefaultAudioSink calls `configure()` for the next stream *before* draining the old one through the processors. `onConfigure()` must not touch state `queueInput()` uses; switch format-dependent state in `onFlush()`, and never consult an inner processor's `isActive()` (it reflects the *pending* config) from `queueInput()`
+- **Mode gating:** hardware EQ runs only when `eq_enabled && eq_mode != parametric`; on mode change call `EqEffectWrapper.refreshMode()` — don't call `setEnabled(false)` (it persists the user's switch)
+- **Tests:** `ParametricEqProcessorTest` (Robolectric) pins sample-rate changes, int/float switches mid-drain, reset, Nyquist bypass, passthrough, crossfade, startup load
 
 ## Key Learnings (Hard-Won)
 - Gradle: `:app:assembleDebug` not bare `assembleDebug`
@@ -106,3 +110,10 @@ The 31-band parametric EQ was built in Sessions 1-4 (see `Session Blueprints/HAN
 - Large code insertions: 200+ lines work best as single edit operations
 - Git submodule: Must init before first build
 - package.properties: Must exist with `releaseType=SelfBuilt`
+- **Foreground service (Android 13–17):** the system *does* refuse background FGS starts on 13+ (lock-screen/notification play after the FGS stopped, BT media keys with the process dead). Never throw from `onForegroundServiceStartNotAllowedException` — post `FgsFailedNotification` instead. Android 17 blocks audio/audio focus without a visible activity or running FGS, so the service keeps the FGS for the 10 min max after pausing (`DEFAULT_FOREGROUND_SERVICE_TIMEOUT_MS`)
+- **media3 fork gaps:** the submodule predates media3 1.11; the async-artwork `startForeground()` crash (androidx/media#3270) is caught in `MeiZuLyricsMediaNotificationProvider` instead of patching the submodule
+- **Whole-library queues (~40k items):** keep anything O(n²) out of queue paths. The queue + shuffle order live in their own prefs file (`LastPlayedManagerQueue`), rewritten only when they change; `LastPlayedManager` prefs must stay tiny (it's written on every play/pause/skip and read by `MediaButtonReceiver` on the main thread)
+- **targetSdk:** still 35 on purpose. Android 16/17 all-apps changes are handled; targeting 37 additionally requires while-in-use FGS for background audio — bump only with on-device testing of lock-screen/notification/BT resume
+- **Unit tests:** `./gradlew :app:testDebugUnitTest`. `LrcUtilsTest.testParserTtmlTemplate` and `PauseableFlowsTest.incrementalFlowsGroupBy{,2}` fail on upstream code already (pre-existing)
+- **Cloud sessions:** Maven Central rate-limits (HTTP 429) the cloud container; route Gradle + Robolectric (`robolectric.dependency.repo.url`) to `https://maven-central.storage-download.googleapis.com/maven2/` via a `~/.gradle/init.d` script. The cloud env needs `dl.google.com` and `jitpack.io` allowed
+- **PR review loop:** comment `@codex review` on the PR; Codex replies within minutes
