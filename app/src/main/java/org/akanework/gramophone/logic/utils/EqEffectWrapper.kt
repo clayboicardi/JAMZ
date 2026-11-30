@@ -84,6 +84,31 @@ class EqEffectWrapper(private val context: Context) : EffectWrapper<Equalizer>()
     /** Listener for UI updates when effect state changes externally. */
     var onStateChanged: (() -> Unit)? = null
 
+    /**
+     * The hardware effects only run in Simple mode; in Advanced mode ParametricEqProcessor does
+     * the EQ. This is separate from [eqEnabled] (the user's Simple EQ switch) so that visiting
+     * Advanced mode doesn't overwrite it.
+     */
+    private fun isActive(): Boolean = eqEnabled &&
+            prefs.getString(EqConfig.PREF_EQ_MODE, EqConfig.EQ_MODE_SIMPLE) !=
+            EqConfig.EQ_MODE_PARAMETRIC
+
+    private fun applyEnabledState() {
+        val active = isActive()
+        try { effect?.enabled = active } catch (e: Exception) {
+            Log.w(TAG, "EQ setEnabled failed", e)
+        }
+        try { bassBoost?.enabled = active && bassBoostStrength > 0 } catch (e: Exception) {
+            Log.w(TAG, "BassBoost setEnabled failed", e)
+        }
+        try { virtualizer?.enabled = active && virtualizerStrength > 0 } catch (e: Exception) {
+            Log.w(TAG, "Virtualizer setEnabled failed", e)
+        }
+    }
+
+    /** Re-apply enabled state after the EQ mode (Simple/Advanced) changed. */
+    fun refreshMode() = applyEnabledState()
+
     // ── EffectWrapper lifecycle ──────────────────────────────────────────
 
     override fun maybeCreate() {
@@ -113,7 +138,7 @@ class EqEffectWrapper(private val context: Context) : EffectWrapper<Equalizer>()
                 }
                 bandLevels = ShortArray(numberOfBands.toInt())
                 restoreState(eq)
-                eq.enabled = eqEnabled
+                eq.enabled = isActive()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to create Equalizer", e)
@@ -130,7 +155,7 @@ class EqEffectWrapper(private val context: Context) : EffectWrapper<Equalizer>()
                 } catch (e: Exception) {
                     Log.w(TAG, "BassBoost setStrength failed", e)
                 }
-                bb.enabled = eqEnabled && bassBoostStrength > 0
+                bb.enabled = isActive() && bassBoostStrength > 0
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to create BassBoost", e)
@@ -147,7 +172,7 @@ class EqEffectWrapper(private val context: Context) : EffectWrapper<Equalizer>()
                 } catch (e: Exception) {
                     Log.w(TAG, "Virtualizer setStrength failed", e)
                 }
-                virt.enabled = eqEnabled && virtualizerStrength > 0
+                virt.enabled = isActive() && virtualizerStrength > 0
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to create Virtualizer", e)
@@ -172,15 +197,7 @@ class EqEffectWrapper(private val context: Context) : EffectWrapper<Equalizer>()
 
     fun setEnabled(enabled: Boolean) {
         eqEnabled = enabled
-        try { effect?.enabled = enabled } catch (e: Exception) {
-            Log.w(TAG, "EQ setEnabled failed", e)
-        }
-        try { bassBoost?.enabled = enabled && bassBoostStrength > 0 } catch (e: Exception) {
-            Log.w(TAG, "BassBoost setEnabled failed", e)
-        }
-        try { virtualizer?.enabled = enabled && virtualizerStrength > 0 } catch (e: Exception) {
-            Log.w(TAG, "Virtualizer setEnabled failed", e)
-        }
+        applyEnabledState()
         prefs.edit().putBoolean(PREF_EQ_ENABLED, enabled).apply()
     }
 
@@ -219,7 +236,7 @@ class EqEffectWrapper(private val context: Context) : EffectWrapper<Equalizer>()
         bassBoostStrength = strength
         try {
             bassBoost?.setStrength(strength)
-            bassBoost?.enabled = eqEnabled && strength > 0
+            bassBoost?.enabled = isActive() && strength > 0
         } catch (e: Exception) {
             Log.w(TAG, "BassBoost setStrength($strength) failed", e)
         }
@@ -230,7 +247,7 @@ class EqEffectWrapper(private val context: Context) : EffectWrapper<Equalizer>()
         virtualizerStrength = strength
         try {
             virtualizer?.setStrength(strength)
-            virtualizer?.enabled = eqEnabled && strength > 0
+            virtualizer?.enabled = isActive() && strength > 0
         } catch (e: Exception) {
             Log.w(TAG, "Virtualizer setStrength($strength) failed", e)
         }

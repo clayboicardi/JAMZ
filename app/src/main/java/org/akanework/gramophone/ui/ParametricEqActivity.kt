@@ -103,8 +103,13 @@ class ParametricEqActivity : AppCompatActivity() {
         window.decorView.post {
             setupBandGrid()
 
-            // Disable hardware EQ when entering Advanced mode
-            EqEffectWrapper.instance?.setEnabled(false)
+            // Entering Advanced mode: hardware EQ steps aside, without touching the user's
+            // Simple EQ on/off setting (that used to be overwritten, so switching back to Simple
+            // never re-enabled it).
+            allowDiskAccessInStrictMode {
+                prefs.edit().putString(EqConfig.PREF_EQ_MODE, EqConfig.EQ_MODE_PARAMETRIC).apply()
+            }
+            EqEffectWrapper.instance?.refreshMode()
 
             // Enable parametric if config says so
             if (currentConfig.enabled) {
@@ -644,9 +649,8 @@ class ParametricEqActivity : AppCompatActivity() {
                 prefs.edit().putString("eq_mode", "simple").apply()
                 // Disable parametric
                 processor?.updateConfig(currentConfig.copy(enabled = false))
-                // Re-enable hardware EQ if it was previously enabled
-                val wasEnabled = prefs.getBoolean("eq_enabled", false)
-                if (wasEnabled) EqEffectWrapper.instance?.setEnabled(true)
+                // Hardware EQ comes back in whatever state the user left it
+                EqEffectWrapper.instance?.refreshMode()
             }
             finish()
         }
