@@ -20,11 +20,15 @@ Personal Android music player fork of [Gramophone](https://github.com/FoedusProg
 
 ## Build & Deploy
 ```bash
-# Build
-./gradlew :app:assembleDebug
+# Daily driver (use this on the phone): R8 + baseline profile, not debuggable (no StrictMode),
+# arm64-only, signed with the debug key under the .debug app ID -> installs over a debug build
+# and keeps all data
+./gradlew :app:assembleDaily
+adb -s 58081FDCQ000EB install -r app/build/outputs/apk/daily/JAMZ-*-daily.apk
 
-# Install (always specify device serial)
-adb -s 58081FDCQ000EB install -r app/build/outputs/apk/debug/app-debug.apk
+# Debug build (only when debugging: debuggable, unoptimized, StrictMode on)
+./gradlew :app:assembleDebug
+adb -s 58081FDCQ000EB install -r app/build/outputs/apk/debug/JAMZ-*-debug.apk
 
 # Launch
 adb -s 58081FDCQ000EB shell am start -n com.clayboi.player.debug/org.akanework.gramophone.ui.MainActivity
