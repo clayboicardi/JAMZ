@@ -48,6 +48,21 @@ class PlaylistDurationTest {
     }
 
     @Test
+    fun wplRoundTripsWithTitle() {
+        // the reader used to advance past </title> and </seq> and reject every valid WPL file
+        val dir = tmp.newFolder()
+        val songs = listOf("a.flac", "b.flac").map { File(dir, it).apply { writeText("") } }
+        val out = File(dir, "list.wpl")
+        PlaylistSerializer.write(RuntimeEnvironment.getApplication(), out, Uri.fromFile(out),
+            PlaylistSerializer.Playlist(songs.map {
+                PlaylistSerializer.Entry(listOf(Uri.fromFile(it)), title = it.name)
+            }, title = "Mix"))
+        val read = PlaylistSerializer.read(out)
+        assertEquals("Mix", read.title)
+        assertEquals(songs.map { Uri.fromFile(it) }, read.entries.map { it.locations.first() })
+    }
+
+    @Test
     fun searchSuggestionPathsMatchDespiteLeadingSlash() {
         val q = Uri.parse("content://com.clayboi.player.search/search_suggest_query/abc?limit=5")
         assertTrue(isSuggestPath(q, "search_suggest_query"))

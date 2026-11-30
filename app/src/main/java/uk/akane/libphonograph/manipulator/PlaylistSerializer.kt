@@ -226,7 +226,8 @@ object PlaylistSerializer {
                         }
                         else -> throw XmlPullParserException("Unexpected <head> tag <$tag>")
                     }
-                    parser.nextTag()
+                    // nextText() already stopped on </title>
+                    if (tag != "title") parser.nextTag()
                     parser.require(XmlPullParser.END_TAG, null, tag)
                 }
                 parser.require(XmlPullParser.END_TAG, null, "head")
@@ -248,7 +249,7 @@ object PlaylistSerializer {
                     parser.nextTag()
                     parser.require(XmlPullParser.END_TAG, null, "media")
                 }
-                parser.nextTag()
+                // the loop above exits on </seq>
                 parser.require(XmlPullParser.END_TAG, null, "seq")
                 parser.nextTag()
                 parser.require(XmlPullParser.END_TAG, null, "body")
