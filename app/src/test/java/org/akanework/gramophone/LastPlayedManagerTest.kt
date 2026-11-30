@@ -164,6 +164,17 @@ class LastPlayedManagerTest {
     }
 
     @Test
+    fun settingAnEmptyListClearsTheQueue() {
+        // Play All / Shuffle All on an empty list used to throw NoSuchElementException
+        player.setMediaItems(items(3))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(3, exoPlayer.mediaItemCount)
+        player.setMediaItems(emptyList())
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, exoPlayer.mediaItemCount)
+    }
+
+    @Test
     fun emptyQueueReportsNoSavedQueue() {
         LastPlayedManager(context, player).save()
         waitFor("saved") { main.contains("has_queue") }

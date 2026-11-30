@@ -350,6 +350,7 @@ class LibraryTreeLoader(
         var startingIndex: Int? = null
         val resultList = mutableListOf<MediaItem>()
         var title: String? = null
+        if (mediaItems.isEmpty()) return@future ExpandedMediaItems(emptyList())
 
         val mediaItems = listOf(mediaItems.first().let {
             val idWithTitle = parseQueueTitle(it)

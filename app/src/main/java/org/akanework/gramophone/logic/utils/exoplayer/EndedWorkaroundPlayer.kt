@@ -388,9 +388,10 @@ class EndedWorkaroundPlayer(
         startIndex: Int,
         startPositionMs: Long
     ): ListenableFuture<*> {
-        val idWithTitle = parseQueueTitle(mediaItems.first())
-        val title = idWithTitle.second
-        val list = if (title != null) mediaItems.toMutableList().apply {
+        // an empty list (e.g. Play All on an empty list) just clears the queue
+        val idWithTitle = mediaItems.firstOrNull()?.let { parseQueueTitle(it) }
+        val title = idWithTitle?.second
+        val list = if (idWithTitle != null && title != null) mediaItems.toMutableList().apply {
             this[0] = this[0].buildUpon()
                 .setMediaId(idWithTitle.first)
                 .build()
