@@ -19,16 +19,26 @@ package org.akanework.gramophone.ui.adapters
 
 import android.net.Uri
 import androidx.appcompat.widget.PopupMenu
+import androidx.core.view.iterator
 import androidx.fragment.app.Fragment
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.akanework.gramophone.R
+import org.akanework.gramophone.logic.getFile
+import org.akanework.gramophone.logic.requireMediaStoreId
 import org.akanework.gramophone.ui.MainActivity
 import org.akanework.gramophone.ui.fragments.GeneralSubFragment
 import uk.akane.libphonograph.items.Album
+import uk.akane.libphonograph.manipulator.ItemManipulator
 import java.util.GregorianCalendar
 
 class AlbumAdapter(
     fragment: Fragment,
+    val queueTitle: Flow<String>,
     liveData: Flow<List<Album>?> = (fragment.requireActivity() as MainActivity).reader.albumListFlow,
     isSubFragment: Int? = null
 ) : BaseAdapter<Album>
@@ -63,8 +73,11 @@ class AlbumAdapter(
     }
 
     override fun onMenu(item: Album, popupMenu: PopupMenu) {
-        popupMenu.inflate(R.menu.more_menu_less)
-
+        popupMenu.inflate(R.menu.more_menu)
+        popupMenu.menu.iterator().forEach {
+            it.isVisible = it.itemId == R.id.play_next || it.itemId == R.id.add_to_queue
+                    || it.itemId == R.id.delete
+        }
         popupMenu.setOnMenuItemClickListener { it1 ->
             when (it1.itemId) {
                 R.id.play_next -> {
@@ -80,6 +93,32 @@ class AlbumAdapter(
                     mediaController?.addMediaItems(
                         item.songList,
                     )
+                }
+
+                R.id.delete -> {
+                    CoroutineScope(Dispatchers.Default).launch {
+                        val res = ItemManipulator.deleteSongs(
+                            mainActivity,
+                            item.songList.map { it.getFile()!! to it.requireMediaStoreId() }
+                        )
+                        if (res != null) {
+                            withContext(Dispatchers.Main) {
+                                MaterialAlertDialogBuilder(context)
+                                    .setTitle(R.string.delete)
+                                    .setMessage(
+                                        context.getString(
+                                            R.string.delete_really,
+                                            item.title
+                                        )
+                                    )
+                                    .setPositiveButton(R.string.delete) { _, _ ->
+                                        res.invoke()
+                                    }
+                                    .setNegativeButton(android.R.string.cancel) { _, _ -> }
+                                    .show()
+                            }
+                        }
+                    }
                 }
 
                 /*
@@ -112,7 +151,7 @@ class AlbumAdapter(
         }
 
         override fun getCover(item: Album): Uri? {
-            return item.cover ?: super.getCover(item)
+            return item.cover
         }
 
         override fun getReleaseDate(item: Album): Long {

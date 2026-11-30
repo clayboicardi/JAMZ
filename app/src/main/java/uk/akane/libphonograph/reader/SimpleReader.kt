@@ -1,3 +1,20 @@
+/*
+ *     Copyright (C) 2025 The Gramophone authors
+ *
+ *     Gramophone is free software: you can redistribute it and/or modify
+ *     it under the terms of the GNU General Public License as published by
+ *     the Free Software Foundation, either version 3 of the License, or
+ *     (at your option) any later version.
+ *
+ *     Gramophone is distributed in the hope that it will be useful,
+ *     but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *     GNU General Public License for more details.
+ *
+ *     You should have received a copy of the GNU General Public License
+ *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package uk.akane.libphonograph.reader
 
 import android.content.Context
@@ -11,18 +28,18 @@ object SimpleReader {
         context: Context,
         minSongLengthSeconds: Long = 0,
         blackListSet: Set<String> = setOf(),
+        whiteListSet: Set<String> = setOf(),
         shouldUseEnhancedCoverReading: Boolean? = false, // null means load if permission is granted
         recentlyAddedFilterSecond: Long? = 1_209_600, // null means don't generate recently added
-        shouldIncludeExtraFormat: Boolean = true,
-        coverStubUri: String? = null
     ): SimpleReaderResult {
         val (playlists, foundPlaylistContent) = Reader.fetchPlaylists(context)
         val result = runBlocking {
             withContext(Dispatchers.Default) {
                 Reader.readFromMediaStore(
-                    context, minSongLengthSeconds, blackListSet,
-                    shouldUseEnhancedCoverReading, shouldIncludeExtraFormat,
-                    shouldLoadIdMap = foundPlaylistContent, coverStubUri = coverStubUri
+                    context, minSongLengthSeconds, blackListSet, whiteListSet,
+                    shouldUseEnhancedCoverReading,
+                    shouldLoadIdMap = false,
+                    shouldLoadPathMap = foundPlaylistContent
                 )
             }
         }
@@ -34,7 +51,7 @@ object SimpleReader {
             result.artistList!!,
             result.genreList!!,
             result.dateList!!,
-            playlists.map { it.toPlaylist(result.idMap, result.pathMap) }.let {
+            playlists.mapNotNull { it.toPlaylist(result.pathMap) }.let {
                 if (recentlyAddedFilterSecond != null)
                     it + RecentlyAdded(
                         (System.currentTimeMillis() / 1000L) - recentlyAddedFilterSecond,
@@ -44,7 +61,8 @@ object SimpleReader {
             },
             result.folderStructure!!,
             result.shallowFolder!!,
-            result.folders!!
+            result.folders!!,
+            result.foldersForWhitelist!!
         )
     }
 }

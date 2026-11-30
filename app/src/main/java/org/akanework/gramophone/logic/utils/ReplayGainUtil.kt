@@ -1,3 +1,20 @@
+/*
+ *     Copyright (C) 2025 nift4
+ *
+ *     Gramophone is free software: you can redistribute it and/or modify
+ *     it under the terms of the GNU General Public License as published by
+ *     the Free Software Foundation, either version 3 of the License, or
+ *     (at your option) any later version.
+ *
+ *     Gramophone is distributed in the hope that it will be useful,
+ *     but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *     GNU General Public License for more details.
+ *
+ *     You should have received a copy of the GNU General Public License
+ *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package org.akanework.gramophone.logic.utils
 
 import android.os.Bundle
@@ -9,7 +26,7 @@ import androidx.media3.extractor.metadata.id3.CommentFrame
 import androidx.media3.extractor.metadata.id3.InternalFrame
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
-import androidx.media3.extractor.mp3.Mp3InfoReplayGain
+import androidx.media3.extractor.metadata.ReplayGainInfo
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.MathContext
@@ -75,14 +92,14 @@ sealed class ReplayGainUtil {
     ) : ReplayGainUtil()
 
     data class Mp3Info(
-        val peak: Float, val field1Name: Byte, val field1Originator: Byte,
-        val field1Value: Float, val field2Name: Byte, val field2Originator: Byte,
+        val peak: Float, val field1Name: Int, val field1Originator: Int,
+        val field1Value: Float, val field2Name: Int, val field2Originator: Int,
         val field2Value: Float
     ) : ReplayGainUtil() {
-        constructor(i: Mp3InfoReplayGain) : this(
-            i.peak, i.field1Name,
-            i.field1Originator, i.field1Value, i.field2Name,
-            i.field2Originator, i.field2Value
+        constructor(i: androidx.media3.extractor.metadata.ReplayGainInfo) : this(
+            i.peak, i.field1?.name ?: 0,
+            i.field1?.originator ?: 0, i.field1?.gain ?: 0f, i.field2?.name ?: 0,
+            i.field2?.originator ?: 0, i.field2?.gain ?: 0f
         )
     }
 
@@ -369,7 +386,7 @@ sealed class ReplayGainUtil {
             } catch (_: IllegalArgumentException) {
                 return null
             }
-            if (soundcheck.size < 9)
+            if (soundcheck.size < 10)
                 return null
             val gainL = log10(soundcheck[0] / 1000.0f) * -10
             val gainR = if (soundcheck[1] == 0) gainL else log10(soundcheck[1] / 1000.0f) * -10
@@ -557,7 +574,7 @@ sealed class ReplayGainUtil {
                     }
                 })
             } // Classic ReplayGain proposed ID3 tag
-            inputFormat.metadata!!.getEntriesOfType(Mp3InfoReplayGain::class.java)
+            inputFormat.metadata!!.getEntriesOfType(androidx.media3.extractor.metadata.ReplayGainInfo::class.java)
                 .let { metadata.addAll(it.map { info -> Mp3Info(info) }) } // LAME
             inputFormat.metadata!!.getMatchingEntries(InternalFrame::class.java)
             { it.domain == "com.apple.iTunes" && it.description == "iTunNORM" }
@@ -587,19 +604,19 @@ sealed class ReplayGainUtil {
                 when (it) {
                     is Mp3Info -> {
                         val out = mutableListOf<RgInfo>()
-                        if ((it.field1Name == 1.toByte() || it.field1Name == 2.toByte()
-                                    || it.field2Name == 1.toByte() || it.field2Name == 2.toByte())
+                        if ((it.field1Name == 1 || it.field1Name == 2
+                                    || it.field2Name == 1 || it.field2Name == 2)
                             && it.peak != 0f
                         )
                             out += RgInfo.TrackPeak(it.peak)
-                        if (it.field1Name == 1.toByte()) {
+                        if (it.field1Name == 1) {
                             out += RgInfo.TrackGain(it.field1Value)
-                        } else if (it.field1Name == 2.toByte()) {
+                        } else if (it.field1Name == 2) {
                             out.add(RgInfo.AlbumGain(it.field1Value))
                         }
-                        if (it.field2Name == 1.toByte()) {
+                        if (it.field2Name == 1) {
                             out += RgInfo.TrackGain(it.field2Value)
-                        } else if (it.field2Name == 2.toByte()) {
+                        } else if (it.field2Name == 2) {
                             out.add(RgInfo.AlbumGain(it.field2Value))
                         }
                         out

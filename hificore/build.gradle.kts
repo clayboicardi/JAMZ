@@ -7,10 +7,10 @@ plugins {
 
 android {
     namespace = "org.nift4.gramophone.hificore"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
-        minSdk = 21
+        minSdk = 23
 
         consumerProguardFiles("consumer-rules.pro")
         externalNativeBuild {
@@ -60,7 +60,8 @@ kotlin {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
-    implementation("androidx.media3:media3-common:1.9.0")
+    implementation("androidx.media3:media3-common:1.11.0")
+    implementation("androidx.media3:media3-exoplayer:1.11.0")
     implementation("io.github.nift4.dlfunc:dlfunc:0.1.6")
     implementation(project(":misc:audiofxfwd"))
     // stub project that provides hidden SDK classes, which themselves depend on public SDK

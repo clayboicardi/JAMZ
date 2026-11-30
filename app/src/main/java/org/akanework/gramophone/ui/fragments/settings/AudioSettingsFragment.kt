@@ -20,17 +20,20 @@ package org.akanework.gramophone.ui.fragments.settings
 import android.os.Bundle
 import androidx.preference.Preference
 import org.akanework.gramophone.R
+import org.akanework.gramophone.logic.utils.PostAmpAudioOutputProvider
 import org.akanework.gramophone.ui.fragments.BasePreferenceFragment
 import org.akanework.gramophone.ui.fragments.BaseSettingsActivity
 
 class AudioSettingsActivity : BaseSettingsActivity(
-    R.string.settings_audio,
+    R.string.settings_player_options,
     { AudioSettingsFragment() })
 
 class AudioSettingsFragment : BasePreferenceFragment() {
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.settings_audio, rootKey)
+        findPreference<Preference>("rg_boost_gain_category")!!.isVisible =
+            PostAmpAudioOutputProvider.isVolumeAvailable || PostAmpAudioOutputProvider.isDpeAvailable
     }
 
     override fun onPreferenceTreeClick(preference: Preference): Boolean {

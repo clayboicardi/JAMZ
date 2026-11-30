@@ -77,6 +77,12 @@
             android:title="@string/sort_by_file_path"
             app:showAsAction="never" />
     </group>
+    <item
+        android:id="@+id/reverse_order"
+        android:checkable="true"
+        android:title="@string/reverse_order"
+        app:showAsAction="never"
+        android:orderInCategory="990" />
 
     <item
         android:id="@+id/display"

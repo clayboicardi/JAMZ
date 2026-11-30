@@ -21,17 +21,18 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.Drawable
+import android.annotation.SuppressLint
+import android.content.SharedPreferences
 import android.net.Uri
 import android.view.View
 import android.widget.Toast
-import androidx.activity.result.IntentSenderRequest
+import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.app.ShareCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 
@@ -41,22 +42,26 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.akanework.gramophone.R
 import org.akanework.gramophone.logic.ui.MyRecyclerView
+import org.akanework.gramophone.logic.getBooleanStrict
 import org.akanework.gramophone.logic.getFile
+import org.akanework.gramophone.logic.gramophoneApplication
 import org.akanework.gramophone.logic.requireMediaStoreId
-import org.akanework.gramophone.logic.utils.Flags
-import org.akanework.gramophone.ui.MainActivity
+import org.akanework.gramophone.logic.setMediaItemsSeamlessly
 import org.akanework.gramophone.ui.MediaControllerViewModel
+import org.akanework.gramophone.ui.SongPickerActivity
 import org.akanework.gramophone.ui.components.NowPlayingDrawable
 import org.akanework.gramophone.ui.fragments.ArtistSubFragment
 import org.akanework.gramophone.ui.fragments.TagDetailFragment
 import org.akanework.gramophone.ui.fragments.GeneralSubFragment
+import org.akanework.gramophone.ui.fragments.SearchFragment
 import uk.akane.libphonograph.items.addDate
 import uk.akane.libphonograph.items.albumId
-import uk.akane.libphonograph.items.albumYear
 import uk.akane.libphonograph.items.artistId
 import uk.akane.libphonograph.items.modifiedDate
 import uk.akane.libphonograph.manipulator.ItemManipulator
@@ -67,13 +72,16 @@ import java.util.GregorianCalendar
  * [SongAdapter] is an adapter for displaying songs.
  */
 class SongAdapter(
-    fragment: Fragment,
-    songList: Flow<List<MediaItem>?> = (fragment.requireActivity() as MainActivity).reader.songListFlow,
+    val fragment: Fragment?,
+    val queueTitle: Flow<String>?,
+    songList: Flow<List<MediaItem>?> = (fragment?.requireContext() ?: fallbackContext!!)
+        .gramophoneApplication.reader.songListFlow,
     helper: Sorter.NaturalOrderHelper<MediaItem>? = null,
     isSubFragment: Int? = null,
     allowDiffUtils: Boolean = false,
     rawOrderExposed: Sorter.Type? = if (isSubFragment == null) Sorter.Type.ByTitleAscending else null,
-    val folder: Boolean = false
+    val folder: Boolean = false,
+    fallbackContext: AppCompatActivity? = null
 ) : BaseAdapter<MediaItem>
     (
     fragment,
@@ -81,15 +89,17 @@ class SongAdapter(
     sortHelper = MediaItemHelper,
     naturalOrderHelper = helper,
     initialSortType =
-        (if (helper != null) Sorter.Type.NaturalOrder else (rawOrderExposed
-            ?: if (folder) Sorter.Type.ByFilePathAscending else Sorter.Type.ByTitleAscending)),
+        (if (helper != null) Sorter.Type.NaturalOrder else (if (folder) Sorter.Type
+            .ByFilePathAscending else rawOrderExposed ?: Sorter.Type.ByTitleAscending)),
     canSort = true,
     pluralStr = R.plurals.songs,
     defaultLayoutType = LayoutType.COMPACT_LIST,
     isSubFragment = isSubFragment,
     rawOrderExposed = rawOrderExposed,
-    allowDiffUtils = allowDiffUtils
-) {
+    allowDiffUtils = allowDiffUtils,
+    hasMenu = isSubFragment != R.id.songs,
+    fallbackContext = fallbackContext
+), SharedPreferences.OnSharedPreferenceChangeListener {
 
     init {
         lateInit()
@@ -99,7 +109,7 @@ class SongAdapter(
 
     fun getActivity() = mainActivity
 
-    private val mediaControllerViewModel: MediaControllerViewModel by fragment.activityViewModels()
+    private var showFileNames = false
     private var idToPosMap: HashMap<String, List<Int?>>? = null
     private var currentMediaItem: String? = null
         set(value) {
@@ -137,31 +147,34 @@ class SongAdapter(
         }
 
     init {
-        mediaControllerViewModel.addRecreationalPlayerListener(
-            fragment.viewLifecycleOwner.lifecycle,
-            object : Player.Listener {
-                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                    currentMediaItem = mediaItem?.mediaId
-                }
+        if (fragment != null) {
+            val mediaControllerViewModel: MediaControllerViewModel by fragment.activityViewModels()
+            mediaControllerViewModel.addRecreationalPlayerListener(
+                fragment.viewLifecycleOwner.lifecycle,
+                object : Player.Listener {
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        currentMediaItem = mediaItem?.mediaId
+                    }
 
-                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                    currentIsPlaying =
-                        playWhenReady &&
-                                mediaControllerViewModel.get()!!.playbackState != Player.STATE_ENDED
-                                && mediaControllerViewModel.get()!!.playbackState != Player.STATE_IDLE
-                }
+                    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                        currentIsPlaying =
+                            playWhenReady &&
+                                    mediaControllerViewModel.get()!!.playbackState != Player.STATE_ENDED
+                                    && mediaControllerViewModel.get()!!.playbackState != Player.STATE_IDLE
+                    }
 
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    currentIsPlaying =
-                        mediaControllerViewModel.get()!!.playWhenReady
-                                && playbackState != Player.STATE_ENDED &&
-                                mediaControllerViewModel.get()!!.playbackState != Player.STATE_IDLE
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        currentIsPlaying =
+                            mediaControllerViewModel.get()!!.playWhenReady
+                                    && playbackState != Player.STATE_ENDED &&
+                                    mediaControllerViewModel.get()!!.playbackState != Player.STATE_IDLE
+                    }
                 }
+            ) {
+                currentMediaItem = it.currentMediaItem?.mediaId
+                currentIsPlaying =
+                    it.playWhenReady && it.playbackState != Player.STATE_ENDED && it.playbackState != Player.STATE_IDLE
             }
-        ) {
-            currentMediaItem = it.currentMediaItem?.mediaId
-            currentIsPlaying =
-                it.playWhenReady && it.playbackState != Player.STATE_ENDED && it.playbackState != Player.STATE_IDLE
         }
     }
 
@@ -172,12 +185,32 @@ class SongAdapter(
         itemTouchHelper = ItemTouchHelper(SwipeToQueueCallback()).also {
             it.attachToRecyclerView(recyclerView)
         }
+        if (folder) {
+            prefs.registerOnSharedPreferenceChangeListener(this)
+            showFileNames = prefs.getBooleanStrict("show_file_names", true)
+        }
     }
 
     override fun onDetachedFromRecyclerView(recyclerView: MyRecyclerView) {
         itemTouchHelper?.attachToRecyclerView(null)
         itemTouchHelper = null
         super.onDetachedFromRecyclerView(recyclerView)
+        if (folder)
+            prefs.unregisterOnSharedPreferenceChangeListener(this)
+    }
+
+    @SuppressLint("NotifyDataSetChanged")
+    override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
+        if ((key == null || key == "show_file_names") && folder) {
+            showFileNames = this.prefs.getBooleanStrict("show_file_names", true)
+            notifyDataSetChanged()
+        }
+    }
+
+    fun getPlayingSong(): Int? {
+        return if (currentMediaItem != null) {
+            idToPosMap?.get(currentMediaItem)?.firstOrNull()
+        } else null
     }
 
     override fun onListUpdated() {
@@ -193,23 +226,34 @@ class SongAdapter(
     }
 
     override fun titleOf(item: MediaItem): String? {
-        return if (folder) item.getFile()?.name else super.titleOf(item)
+        return if (showFileNames) item.getFile()?.name else super.titleOf(item)
     }
 
     override fun onClick(item: MediaItem, position: Int) {
+        if (isSubFragment == R.id.songs) {
+            (context as SongPickerActivity).onSelected(item)
+            return
+        }
         val mediaController = mainActivity.getPlayer()
+        val title = runBlocking { queueTitle!!.first() }
         mediaController?.apply {
             val songList = getSongList()
-            setMediaItems(songList, position, C.TIME_UNSET)
+            // If the currently playing song is also the clicked song, then we continue playing the
+            // song and open full player, but we still replace the list. This is intended to copy
+            // UX of Chinese players that open full player when clicking song, and we don't want
+            // this UX to break if list is different for some reason.
+            val currentItem = currentMediaItem
+            setMediaItemsSeamlessly(songList, position, title)
             prepare()
             play()
+            if (currentItem?.mediaId == songList[position].mediaId && fragment !is SearchFragment) {
+                mainActivity.playerBottomSheet.open()
+            }
         }
     }
 
     override fun onMenu(item: MediaItem, popupMenu: PopupMenu) {
         popupMenu.inflate(R.menu.more_menu)
-        if (!Flags.PLAYLIST_EDITING!!)
-            popupMenu.menu.findItem(R.id.add_to_playlist).isVisible = false
 
         popupMenu.setOnMenuItemClickListener { it1 ->
             when (it1.itemId) {
@@ -255,10 +299,9 @@ class SongAdapter(
 
                 R.id.delete -> {
                     CoroutineScope(Dispatchers.Default).launch {
-                        val res = ItemManipulator.deleteSong(
+                        val res = ItemManipulator.deleteSongs(
                             mainActivity,
-                            item.getFile()!!,
-                            item.requireMediaStoreId()
+                            listOf(item.getFile()!! to item.requireMediaStoreId())
                         )
                         if (res != null) {
                             withContext(Dispatchers.Main) {
@@ -270,10 +313,10 @@ class SongAdapter(
                                             item.mediaMetadata.title
                                         )
                                     )
-                                    .setPositiveButton(R.string.yes) { _, _ ->
+                                    .setPositiveButton(R.string.delete) { _, _ ->
                                         res.invoke()
                                     }
-                                    .setNegativeButton(R.string.no) { _, _ -> }
+                                    .setNegativeButton(android.R.string.cancel) { _, _ -> }
                                     .show()
                             }
                         }
@@ -289,17 +332,9 @@ class SongAdapter(
                     val mimeType = item.localConfiguration?.mimeType ?: "audio/*"
 
                     try {
-                        val contentUri = if (uri.scheme == "file") {
-                            FileProvider.getUriForFile(
-                                mainActivity,
-                                "${mainActivity.packageName}.fileProvider",
-                                File(uri.path!!)
-                            )
-                        } else uri
-
                         ShareCompat.IntentBuilder(mainActivity)
                             .setType(mimeType)
-                            .setStream(contentUri)
+                            .setStream(uri)
                             .setChooserTitle("Share audio file")
                             .startChooser()
                     } catch (e: Exception) {
@@ -313,7 +348,7 @@ class SongAdapter(
                 }
 
                 R.id.add_to_playlist -> {
-                    mainActivity.addToPlaylistDialog(item.getFile())
+                    mainActivity.addToPlaylistDialog(item)
                     true
                 }
 
@@ -459,8 +494,8 @@ class SongAdapter(
             return item.mediaMetadata.albumArtist?.toString() ?: ""
         }
 
-        override fun getAlbumYear(item: MediaItem): Long? {
-            return item.mediaMetadata.albumYear
+        override fun getAlbumYear(item: MediaItem): Int? {
+            return item.mediaMetadata.releaseYear
         }
 
         override fun getCover(item: MediaItem): Uri? {

@@ -27,12 +27,15 @@ import androidx.core.content.edit
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.preference.PreferenceManager
-import androidx.recyclerview.widget.LinearSmoothScroller
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.akanework.gramophone.R
 import org.akanework.gramophone.logic.ui.ItemHeightHelper
 import org.akanework.gramophone.logic.ui.MyRecyclerView
+import org.akanework.gramophone.logic.ui.QuickLinearSmoothScroller
+import org.akanework.gramophone.logic.setMediaItemsWithTitle
 import org.akanework.gramophone.ui.fragments.AdapterFragment
 import org.akanework.gramophone.ui.getAdapterType
 
@@ -47,6 +50,7 @@ open class BaseDecorAdapter<T : AdapterFragment.BaseInterface<*>>(
     private var prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
     var jumpUpPos: (() -> Int)? = null
     var jumpDownPos: (() -> Int)? = null
+    var offsetPos: (() -> Int)? = null
 
     override fun onCreateViewHolder(
         parent: ViewGroup,
@@ -59,10 +63,17 @@ open class BaseDecorAdapter<T : AdapterFragment.BaseInterface<*>>(
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val count = adapter.itemCountForDecor
         holder.playAll.visibility =
-            if (adapter is SongAdapter || adapter is AlbumAdapter) View.VISIBLE else View.GONE
+            if (adapter is SongAdapter && adapter.isSubFragment != R.id.songs ||
+                adapter is AlbumAdapter) View.VISIBLE else View.GONE
         holder.shuffleAll.visibility =
-            if (adapter is SongAdapter || adapter is AlbumAdapter) View.VISIBLE else View.GONE
+            if (adapter is SongAdapter && adapter.isSubFragment != R.id.songs ||
+                adapter is AlbumAdapter) View.VISIBLE else View.GONE
         holder.counter.text = context.resources.getQuantityString(pluralStr, count, count)
+        if (adapter is SongAdapter) {
+            holder.counter.setOnClickListener {
+                goToPlayingSong()
+            }
+        }
         onCounterBound(holder.counter, count)
         holder.sortButton.visibility =
             if (adapter.sortType.value != Sorter.Type.None || adapter.canChangeLayout) View.VISIBLE else View.GONE
@@ -97,18 +108,16 @@ open class BaseDecorAdapter<T : AdapterFragment.BaseInterface<*>>(
                 popupMenu.menu.findItem(it.key).isVisible = adapter.canChangeLayout
             }
             popupMenu.menu.findItem(R.id.display).isVisible = adapter.canChangeLayout
-            if (adapter.sortType.value != Sorter.Type.None) {
-                when (adapter.sortType.value) {
-                    in buttonMap.values -> {
-                        popupMenu.menu.findItem(
-                            buttonMap.entries
-                                .first { it.value == adapter.sortType.value }.key
-                        ).isChecked = true
-                    }
 
-                    else -> throw IllegalStateException("Invalid sortType ${adapter.sortType.value.name}")
-                }
+            val currentSort = adapter.sortType.value
+            val activeEntry = buttonMap.entries.find { it.value == currentSort || Sorter.Type.inverse(it.value) == currentSort }
+
+            if (activeEntry == null) {
+                throw IllegalStateException("Invalid sortType ${adapter.sortType.value.name}")
             }
+
+            popupMenu.menu.findItem(activeEntry.key).isChecked = true
+
             if (adapter.canChangeLayout) {
                 when (adapter.layoutType) {
                     in layoutMap.values -> {
@@ -121,16 +130,31 @@ open class BaseDecorAdapter<T : AdapterFragment.BaseInterface<*>>(
                     else -> throw IllegalStateException("Invalid layoutType ${adapter.layoutType?.name}")
                 }
             }
+
+            val reverseItem = popupMenu.menu.findItem(R.id.reverse_order)
+            val inverse = Sorter.Type.inverse(adapter.sortType.value)
+            if (inverse == null) {
+                reverseItem.isVisible = false
+            } else {
+                reverseItem.isChecked = currentSort != activeEntry.value && currentSort != Sorter.Type.None
+            }
+
             popupMenu.setOnMenuItemClickListener { menuItem ->
                 when (menuItem.itemId) {
                     in buttonMap.keys -> {
                         if (!menuItem.isChecked) {
-                            adapter.sort(buttonMap[menuItem.itemId]!!)
+                            val baseType = buttonMap[menuItem.itemId]!!
+                            val reverse = prefs.getBoolean("S" + getAdapterType(adapter) +
+                                    "_reverse_" + baseType, false)
+                            val targetType = if (!reverse) baseType else
+                                Sorter.Type.inverse(baseType) ?: baseType
+                            reverseItem.isChecked = reverse
+                            adapter.sort(targetType)
                             menuItem.isChecked = true
                             prefs.edit {
                                 putString(
                                     "S" + getAdapterType(adapter).toString(),
-                                    buttonMap[menuItem.itemId].toString()
+                                    targetType.toString()
                                 )
                             }
                         }
@@ -151,6 +175,25 @@ open class BaseDecorAdapter<T : AdapterFragment.BaseInterface<*>>(
                         true
                     }
 
+                    R.id.reverse_order -> {
+                        menuItem.isChecked = !menuItem.isChecked
+                        val activeId = buttonMap.entries.first {
+                            it.value == adapter.sortType.value || Sorter.Type.inverse(it.value) == adapter.sortType.value 
+                        }.key
+                        val baseType = buttonMap[activeId]!!
+                        val targetType = if (menuItem.isChecked) Sorter.Type.inverse(baseType) ?: baseType else baseType
+                        adapter.sort(targetType)
+                        prefs.edit {
+                            putBoolean("S" + getAdapterType(adapter) + "_reverse_" + baseType,
+                                menuItem.isChecked)
+                            putString(
+                                "S" + getAdapterType(adapter).toString(),
+                                targetType.toString()
+                            )
+                        }
+                        true
+                    }
+
                     else -> onExtraMenuButtonPressed(menuItem)
                 }
             }
@@ -159,12 +202,15 @@ open class BaseDecorAdapter<T : AdapterFragment.BaseInterface<*>>(
         }
         holder.playAll.setOnClickListener {
             if (adapter is SongAdapter) {
-                val mediaController = adapter.getActivity().getPlayer()
+                val controller = adapter.getActivity().getPlayer()
                 val songList = adapter.getSongList()
-                mediaController?.apply {
-                    shuffleModeEnabled = false
-                    repeatMode = REPEAT_MODE_OFF
-                    setMediaItems(songList)
+                controller?.apply {
+                    setMediaItemsWithTitle(
+                        songList,
+                        title = runBlocking { adapter.queueTitle!!.first() },
+                        shuffleEnabled = false,
+                        repeatMode = REPEAT_MODE_OFF,
+                    )
                     if (songList.isNotEmpty()) {
                         prepare()
                         play()
@@ -173,13 +219,18 @@ open class BaseDecorAdapter<T : AdapterFragment.BaseInterface<*>>(
             } else if (adapter is AlbumAdapter) {
                 val list = adapter.getAlbumList()
                 val controller = adapter.getActivity().getPlayer()
-                controller?.repeatMode = REPEAT_MODE_OFF
-                controller?.shuffleModeEnabled = false
-                list.takeIf { it.isNotEmpty() }?.also { albums ->
-                    controller?.setMediaItems(albums.flatMap { it.songList })
-                    controller?.prepare()
-                    controller?.play()
-                } ?: controller?.setMediaItems(listOf())
+                controller?.apply {
+                    list.takeIf { it.isNotEmpty() }?.also { albums ->
+                        setMediaItemsWithTitle(
+                            albums.flatMap { it.songList },
+                            title = runBlocking { adapter.queueTitle.first() },
+                            shuffleEnabled = false,
+                            repeatMode = REPEAT_MODE_OFF,
+                        )
+                        prepare()
+                        play()
+                    } ?: setMediaItems(listOf())
+                }
             }
         }
         holder.shuffleAll.setOnClickListener {
@@ -187,21 +238,32 @@ open class BaseDecorAdapter<T : AdapterFragment.BaseInterface<*>>(
             if (adapter is SongAdapter) {
                 val songList = adapter.getSongList()
                 val controller = adapter.getActivity().getPlayer()
-                controller?.shuffleModeEnabled = true
-                controller?.setMediaItems(songList)
-                if (songList.isNotEmpty()) {
-                    controller?.prepare()
-                    controller?.play()
+                controller?.apply {
+                    setMediaItemsWithTitle(
+                        songList,
+                        title = runBlocking { adapter.queueTitle!!.first() },
+                        shuffleEnabled = true,
+                    )
+                    if (songList.isNotEmpty()) {
+                        prepare()
+                        play()
+                    }
                 }
             } else if (adapter is AlbumAdapter) {
                 val list = adapter.getAlbumList()
                 val controller = adapter.getActivity().getPlayer()
-                val allSongs = list.flatMap { it.songList }
-                controller?.shuffleModeEnabled = true
-                controller?.setMediaItems(allSongs)
-                if (allSongs.isNotEmpty()) {
-                    controller?.prepare()
-                    controller?.play()
+                controller?.apply {
+                    list.takeIf { it.isNotEmpty() }?.also { albums ->
+                        // JAMZ: shuffle all tracks individually, not album order
+                        setMediaItemsWithTitle(
+                            albums.flatMap { it.songList },
+                            title = context.getString(R.string.shuffled,
+                                    runBlocking { adapter.queueTitle.first() }),
+                            shuffleEnabled = true,
+                        )
+                        prepare()
+                        play()
+                    } ?: setMediaItems(listOf())
                 }
             }
         }
@@ -212,6 +274,13 @@ open class BaseDecorAdapter<T : AdapterFragment.BaseInterface<*>>(
         holder.jumpDown.visibility = if (jumpDownPos != null) View.VISIBLE else View.GONE
         holder.jumpDown.setOnClickListener {
             scrollToViewPosition(jumpDownPos!!())
+        }
+    }
+
+    fun goToPlayingSong() {
+        if (adapter is SongAdapter) {
+            adapter.getPlayingSong()?.let { scrollToViewPosition(
+                (offsetPos?.invoke() ?: 0) + itemCount + it) }
         }
     }
 
@@ -236,7 +305,7 @@ open class BaseDecorAdapter<T : AdapterFragment.BaseInterface<*>>(
     }
 
     private fun scrollToViewPosition(pos: Int) {
-        val smoothScroller = object : LinearSmoothScroller(context) {
+        val smoothScroller = object : QuickLinearSmoothScroller(context) {
             override fun calculateDtToFit(
                 viewStart: Int,
                 viewEnd: Int,
@@ -250,16 +319,12 @@ open class BaseDecorAdapter<T : AdapterFragment.BaseInterface<*>>(
                     boxStart,
                     boxEnd,
                     snapPreference
-                ))// + context.resources.displayMetrics.heightPixels / 3).coerceAtMost(viewEnd)
+                )) + (viewEnd - viewStart) / 2
             }
 
             override fun getVerticalSnapPreference(): Int {
                 return SNAP_TO_START
             }
-
-            /*override fun calculateTimeForDeceleration(dx: Int): Int {
-                return 500
-            }*/
         }
         smoothScroller.targetPosition = pos
         recyclerView?.startSmoothScrollCompat(smoothScroller)

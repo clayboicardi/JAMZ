@@ -1,27 +1,42 @@
+/*
+ *     Copyright (C) 2024 nift4
+ *
+ *     Gramophone is free software: you can redistribute it and/or modify
+ *     it under the terms of the GNU General Public License as published by
+ *     the Free Software Foundation, either version 3 of the License, or
+ *     (at your option) any later version.
+ *
+ *     Gramophone is distributed in the hope that it will be useful,
+ *     but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *     GNU General Public License for more details.
+ *
+ *     You should have received a copy of the GNU General Public License
+ *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package org.akanework.gramophone.logic.utils.exoplayer
 
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
-import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioOffloadSupportProvider
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.video.VideoRendererEventListener
-import org.akanework.gramophone.logic.utils.PostAmpAudioSink
 import org.akanework.gramophone.logic.utils.ParametricEqProcessor
+import org.akanework.gramophone.logic.utils.PostAmpAudioOutputProvider
 import org.akanework.gramophone.logic.utils.ReplayGainAudioProcessor
 import org.akanework.gramophone.logic.utils.VisualizerProcessor
 import org.nift4.alacdecoder.AlacRenderer
@@ -30,8 +45,7 @@ class GramophoneRenderFactory(
     context: Context,
     private val rgAp: ReplayGainAudioProcessor,
     private val configurationListener: (Format?) -> Unit,
-    private val audioSinkListener: (DefaultAudioSink) -> Unit,
-    private val disableGaplessOffload: Boolean
+    private val audioSinkListener: (PostAmpAudioOutputProvider) -> Unit
 ) :
     DefaultRenderersFactory(context) {
     override fun buildTextRenderers(
@@ -95,16 +109,15 @@ class GramophoneRenderFactory(
     override fun buildAudioSink(
         context: Context,
         pcmEncodingRestrictionLifted: Boolean,
-        enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean
     ): AudioSink {
         val builder = DefaultAudioSink.Builder(context)
-        if (pcmEncodingRestrictionLifted || !enableFloatOutput) {
-            builder.setPcmEncodingRestrictionLifted(pcmEncodingRestrictionLifted)
-        } else {
-            @Suppress("deprecation")
-            builder.setEnableFloatOutput(true)
-        }
+        val aop = PostAmpAudioOutputProvider(
+            ExtendedAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context)
+                .setMaxPlaybackSpeed(4f).build()), rgAp, context)
+        builder.setAudioOutputProvider(aop)
+        builder.setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+        builder.setEnableHighResolutionPcmOutput(pcmEncodingRestrictionLifted)
         val teeProcessor = TeeAudioProcessor(VisualizerProcessor())
         val parametricEqProcessor = ParametricEqProcessor()
         parametricEqProcessor.loadSavedConfig(context)
@@ -131,27 +144,14 @@ class GramophoneRenderFactory(
                 return 0
             }
         })
-
-        builder.setAudioOffloadSupportProvider(
-            MyAudioOffloadSupportProvider(DefaultAudioOffloadSupportProvider(context), disableGaplessOffload)
-        )
-
-        var postAmpAudioSink: PostAmpAudioSink? = null
-        val root = builder.setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            .setCanReuse { postAmpAudioSink!!.canReuse() }.build()
-        audioSinkListener(root)
-        postAmpAudioSink = PostAmpAudioSink(root, rgAp, context)
-        return MyForwardingAudioSink(postAmpAudioSink)
+        audioSinkListener(aop)
+        return MyForwardingAudioSink(builder.build())
     }
 
     inner class MyForwardingAudioSink(sink: AudioSink) : ForwardingAudioSink(sink) {
-        override fun configure(
-            inputFormat: Format,
-            specifiedBufferSize: Int,
-            outputChannels: IntArray?
-        ) {
-            super.configure(inputFormat, specifiedBufferSize, outputChannels)
-            configurationListener(inputFormat)
+        override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
+            super.configure(audioSinkConfig)
+            configurationListener(audioSinkConfig.format)
         }
 
         override fun reset() {
@@ -162,24 +162,6 @@ class GramophoneRenderFactory(
         override fun release() {
             super.release()
             configurationListener(null)
-        }
-    }
-
-    class MyAudioOffloadSupportProvider(
-        private val default: DefaultAudioOffloadSupportProvider,
-        private val disableGaplessOffload: Boolean
-    ) : DefaultAudioSink.AudioOffloadSupportProvider by default {
-        override fun getAudioOffloadSupport(
-            format: Format,
-            audioAttributes: AudioAttributes
-        ): AudioOffloadSupport {
-            val defaultResult = default.getAudioOffloadSupport(format, audioAttributes)
-            val audioOffloadSupport = AudioOffloadSupport.Builder()
-            return audioOffloadSupport
-                .setIsFormatSupported(defaultResult.isFormatSupported)
-                .setIsGaplessSupported(defaultResult.isGaplessSupported && !disableGaplessOffload)
-                .setIsSpeedChangeSupported(defaultResult.isSpeedChangeSupported)
-                .build()
         }
     }
 }
