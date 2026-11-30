@@ -60,11 +60,37 @@ class LastPlayedManager(
 
     companion object {
         private const val TAG = "LastPlayedManager"
+        private const val PREFS_NAME = "LastPlayedManager"
+
+        // The queue (which can be the whole ~40k track library) and its shuffle order live in
+        // their own file. SharedPreferences rewrites the entire file on every apply(), and save()
+        // runs on every play/pause/skip, so keeping them next to the position meant rewriting
+        // megabytes of XML each time, and the main thread blocks on pending writes
+        // (QueuedWork.waitToFinish) whenever the service receives a start command.
+        private const val QUEUE_PREFS_NAME = "LastPlayedManagerQueue"
+        private const val KEY_LST = "last_played_lst"
+        private const val KEY_GRP = "last_played_grp"
+        private const val KEY_SHUFFLE = "shuffle_persist"
+        private const val KEY_HAS_QUEUE = "has_queue"
+
+        /** Cheap enough for a BroadcastReceiver on the main thread: never loads the queue file. */
+        fun hasSavedQueue(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(PREFS_NAME, 0)
+            return if (prefs.contains(KEY_HAS_QUEUE)) prefs.getBoolean(KEY_HAS_QUEUE, false)
+            else !prefs.getString(KEY_GRP, null).isNullOrEmpty() // not migrated yet
+        }
     }
+
+    /** Queue data known to be on disk in [queuePrefs], or null if unknown. */
+    private data class SavedQueue(val grp: String, val shuffle: String?)
 
     var allowSavingState = true
     private var job: Job? = null
-    private val prefs by lazy { context.getSharedPreferences("LastPlayedManager", 0) }
+    private val prefs by lazy { context.getSharedPreferences(PREFS_NAME, 0) }
+    private val queuePrefs by lazy { context.getSharedPreferences(QUEUE_PREFS_NAME, 0) }
+    private val saveDispatcher = Dispatchers.Default.limitedParallelism(1)
+    @Volatile
+    private var savedQueue: SavedQueue? = null
 
     private fun dumpPlaylist(): MediaItemsWithStartPosition {
         val items = mutableListOf<MediaItem>()
@@ -77,15 +103,35 @@ class LastPlayedManager(
     }
 
     fun eraseShuffleOrder() {
+        queuePrefs.edit(commit = true) {
+            remove(KEY_SHUFFLE)
+        }
         prefs.edit(commit = true) {
-            putString("shuffle_persist", null)
+            remove(KEY_SHUFFLE) // legacy location
+        }
+        savedQueue = savedQueue?.copy(shuffle = null)
+    }
+
+    // Persistent(order) draws a fresh seed from the order's Random every time, so snapshotting on
+    // each save made the serialized shuffle differ every time and defeated the "queue unchanged"
+    // check. ExoPlayer shuffle orders are immutable (changes create a new instance), so reuse the
+    // snapshot while the instance is the same. Main thread only.
+    private var lastShuffleOrder: CircularShuffleOrder? = null
+    private var lastShuffleSnapshot: CircularShuffleOrder.Persistent? = null
+
+    private fun shuffleSnapshot(order: CircularShuffleOrder): CircularShuffleOrder.Persistent {
+        lastShuffleSnapshot?.let { if (order === lastShuffleOrder) return it }
+        return CircularShuffleOrder.Persistent(order).also {
+            lastShuffleOrder = order
+            lastShuffleSnapshot = it
         }
     }
 
-    fun save() {
+    /** Returns the background write job (for tests), or null if saving is currently disabled. */
+    fun save(): Job? {
         if (!allowSavingState) {
             Log.i(TAG, "skipped save")
-            return
+            return null
         }
         if (BuildConfig.DEBUG) {
             Log.d(TAG, "dumping playlist...")
@@ -95,11 +141,12 @@ class LastPlayedManager(
         val shuffleModeEnabled = controller.shuffleModeEnabled
         val playbackParameters = controller.playbackParameters
         val persistent = if (controller.shuffleModeEnabled)
-            CircularShuffleOrder.Persistent(controller.exoPlayer.shuffleOrder as CircularShuffleOrder)
+            shuffleSnapshot(controller.exoPlayer.shuffleOrder as CircularShuffleOrder)
         else null
         val ended = controller.playbackState == Player.STATE_ENDED
         job?.cancel()
-        job = CoroutineScope(Dispatchers.Default).launch {
+        // Single-threaded so saves never interleave, and a queued stale save is dropped by cancel().
+        return CoroutineScope(saveDispatcher).launch {
             if (BuildConfig.DEBUG) {
                 Log.d(
                     TAG, "saving playlist (${data.mediaItems.size} items, repeat $repeatMode, " +
@@ -141,20 +188,38 @@ class LastPlayedManager(
                     b.writeLong(it.mediaMetadata.albumYear)
                     b.toString()
                 })
+            val shuffle = persistent?.toString()
+            val migrating = prefs.contains(KEY_LST) || prefs.contains(KEY_GRP) ||
+                    prefs.contains(KEY_SHUFFLE)
+            val known = savedQueue
+            if (migrating || known == null || known.grp != lastPlayed.second ||
+                known.shuffle != shuffle
+            ) {
+                // apply()s are written to disk in order, so the queue lands before the legacy
+                // copy is removed below.
+                queuePrefs.edit {
+                    putStringSet(KEY_LST, lastPlayed.first)
+                    putString(KEY_GRP, lastPlayed.second)
+                    putString(KEY_SHUFFLE, shuffle)
+                }
+                savedQueue = SavedQueue(lastPlayed.second, shuffle)
+            }
             prefs.edit {
-                putStringSet("last_played_lst", lastPlayed.first)
-                putString("last_played_grp", lastPlayed.second)
+                if (migrating) {
+                    remove(KEY_LST)
+                    remove(KEY_GRP)
+                    remove(KEY_SHUFFLE)
+                }
+                putBoolean(KEY_HAS_QUEUE, lastPlayed.second.isNotEmpty())
                 putInt("last_played_idx", data.startIndex)
                 putLong("last_played_pos", data.startPositionMs)
                 putInt("repeat_mode", repeatMode)
                 putBoolean("shuffle", shuffleModeEnabled)
-                putString("shuffle_persist", persistent?.toString())
                 putBoolean("ended", ended)
                 putFloat("speed", playbackParameters.speed)
                 putFloat("pitch", playbackParameters.pitch)
-                apply()
             }
-        }
+        }.also { job = it }
     }
 
     suspend fun restore(callback: (MediaItemsWithStartPosition?, CircularShuffleOrder.Persistent) -> Unit) {
@@ -162,20 +227,22 @@ class LastPlayedManager(
             Log.d(TAG, "decoding playlist...")
         }
         withContext(Dispatchers.Default) {
+            // Prefer the split-out queue file; fall back to the legacy location until the first
+            // save after upgrading migrates it.
+            val migrated = queuePrefs.contains(KEY_GRP)
+            val queueSrc = if (migrated) queuePrefs else prefs
+            val shuffleStr = queueSrc.getString(KEY_SHUFFLE, null)
             val seed = try {
-                CircularShuffleOrder.Persistent.deserialize(
-                    prefs.getString(
-                        "shuffle_persist",
-                        null
-                    )
-                )
+                CircularShuffleOrder.Persistent.deserialize(shuffleStr)
             } catch (e: Exception) {
                 eraseShuffleOrder()
                 throw e
             }
             try {
-                val lastPlayedLst = prefs.getStringSet("last_played_lst", null)?.toSet()
-                val lastPlayedGrp = prefs.getString("last_played_grp", null)
+                val lastPlayedLst = queueSrc.getStringSet(KEY_LST, null)?.toSet()
+                val lastPlayedGrp = queueSrc.getString(KEY_GRP, null)
+                if (migrated && lastPlayedGrp != null)
+                    savedQueue = SavedQueue(lastPlayedGrp, shuffleStr)
                 val lastPlayedIdx = prefs.getInt("last_played_idx", 0)
                 val lastPlayedPos = prefs.getLong("last_played_pos", 0)
                 if (lastPlayedGrp == null || lastPlayedLst == null) {
@@ -385,15 +452,18 @@ private class SafeDelimitedStringDecat(delimiter: String, str: String) {
     }
 }
 
-private object PrefsListUtils {
+internal object PrefsListUtils {
     fun parse(stringSet: Set<String>, groupStr: String): List<String> {
         if (groupStr.isEmpty()) return emptyList()
-        val groups = groupStr.split(",")
-        return groups.map { hc ->
-            stringSet.firstOrNull { it.hashCode().toString() == hc }
-                ?: throw NoSuchElementException(
-                    "tried to find \"$hc\" (from \"$groupStr\") in: " +
-                            stringSet.joinToString { it.hashCode().toString() })
+        // Index once instead of scanning the whole set per entry: the old lookup was O(n^2) and
+        // took tens of seconds for a whole-library (~40k track) queue. putIfAbsent keeps the old
+        // "first match in set iteration order wins" behaviour on hash collisions.
+        val byHash = HashMap<String, String>(stringSet.size * 2)
+        for (s in stringSet) byHash.putIfAbsent(s.hashCode().toString(), s)
+        return groupStr.split(",").map { hc ->
+            byHash[hc] ?: throw NoSuchElementException(
+                "tried to find \"$hc\" in ${stringSet.size} saved entries"
+            )
         }
     }
 
