@@ -244,6 +244,8 @@ class FullBottomSheet
     private val visualizerStrip: VisualizerView
     private val visualizerAmbient: VisualizerView
     private var visualizerEnabled = false
+    /** Whether the hosting activity is started (UI visible). */
+    private var uiStarted = true
     private var isCardFlipped = false
     private var cardFlipSpring: SpringAnimation? = null
     private var isSwiping = false
@@ -851,7 +853,7 @@ class FullBottomSheet
     }
 
     private fun enableVisualizer() {
-        VisualizerProcessor.instance?.active = true
+        VisualizerProcessor.instance?.active = uiStarted
         visualizerStrip.isActive = true
         visualizerAmbient.isActive = true
         visualizerStrip.setBarColor(colorPrimaryFinalColor)
@@ -1014,8 +1016,18 @@ class FullBottomSheet
             .show()
     }
 
+    fun onStart() {
+        uiStarted = true
+        if (visualizerEnabled) {
+            VisualizerProcessor.instance?.active = instance?.isPlaying == true
+        }
+    }
+
     fun onStop() {
         runnableRunning = false
+        uiStarted = false
+        // Nobody can see the bars: don't run the FFT on the audio thread (e.g. screen off).
+        VisualizerProcessor.instance?.active = false
     }
 
     override fun dispatchApplyWindowInsets(platformInsets: WindowInsets): WindowInsets {
@@ -1813,7 +1825,7 @@ class FullBottomSheet
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         if (visualizerEnabled) {
-            VisualizerProcessor.instance?.active = isPlaying
+            VisualizerProcessor.instance?.active = isPlaying && uiStarted
             visualizerStrip.isActive = isPlaying
             visualizerAmbient.isActive = isPlaying
             if (!isPlaying) {
