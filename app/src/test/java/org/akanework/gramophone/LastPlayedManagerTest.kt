@@ -1,6 +1,7 @@
 package org.akanework.gramophone
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -10,6 +11,8 @@ import org.robolectric.RuntimeEnvironment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.akanework.gramophone.logic.utils.CircularShuffleOrder
 import org.akanework.gramophone.logic.utils.LastPlayedManager
 import org.akanework.gramophone.logic.utils.exoplayer.EndedWorkaroundPlayer
 import org.junit.After
@@ -118,6 +121,35 @@ class LastPlayedManagerTest {
 
         val again = restore(LastPlayedManager(context, player))
         assertEquals((0 until 20).map { "MediaStore:$it" }, again!!.mediaItems.map { it.mediaId })
+    }
+
+    @Test
+    fun unchangedShuffledQueueIsNotRewrittenOnEverySave() {
+        player.setMediaItems(items(30), 0, 0L)
+        exoPlayer.setShuffleOrder(CircularShuffleOrder(player, 0, 30, 42L))
+        player.shuffleModeEnabled = true
+        shadowOf(Looper.getMainLooper()).idle()
+        val lpm = LastPlayedManager(context, player)
+        runBlocking { lpm.save()!!.join() }
+        assertTrue(queue.contains("shuffle_persist"))
+
+        val rewritten = mutableListOf<String?>()
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            rewritten.add(key)
+        }
+        queue.registerOnSharedPreferenceChangeListener(listener)
+        // play/pause/skip without changing the queue or its shuffle order
+        runBlocking { lpm.save()!!.join() }
+        runBlocking { lpm.save()!!.join() }
+        shadowOf(Looper.getMainLooper()).idle()
+        queue.unregisterOnSharedPreferenceChangeListener(listener)
+        assertEquals(emptyList<String?>(), rewritten)
+
+        // ...but a new shuffle order is persisted
+        exoPlayer.setShuffleOrder(CircularShuffleOrder(player, 5, 30, 7L))
+        runBlocking { lpm.save()!!.join() }
+        val restored = restore(LastPlayedManager(context, player))
+        assertEquals(30, restored!!.mediaItems.size)
     }
 
     @Test

@@ -112,10 +112,26 @@ class LastPlayedManager(
         savedQueue = savedQueue?.copy(shuffle = null)
     }
 
-    fun save() {
+    // Persistent(order) draws a fresh seed from the order's Random every time, so snapshotting on
+    // each save made the serialized shuffle differ every time and defeated the "queue unchanged"
+    // check. ExoPlayer shuffle orders are immutable (changes create a new instance), so reuse the
+    // snapshot while the instance is the same. Main thread only.
+    private var lastShuffleOrder: CircularShuffleOrder? = null
+    private var lastShuffleSnapshot: CircularShuffleOrder.Persistent? = null
+
+    private fun shuffleSnapshot(order: CircularShuffleOrder): CircularShuffleOrder.Persistent {
+        lastShuffleSnapshot?.let { if (order === lastShuffleOrder) return it }
+        return CircularShuffleOrder.Persistent(order).also {
+            lastShuffleOrder = order
+            lastShuffleSnapshot = it
+        }
+    }
+
+    /** Returns the background write job (for tests), or null if saving is currently disabled. */
+    fun save(): Job? {
         if (!allowSavingState) {
             Log.i(TAG, "skipped save")
-            return
+            return null
         }
         if (BuildConfig.DEBUG) {
             Log.d(TAG, "dumping playlist...")
@@ -125,12 +141,12 @@ class LastPlayedManager(
         val shuffleModeEnabled = controller.shuffleModeEnabled
         val playbackParameters = controller.playbackParameters
         val persistent = if (controller.shuffleModeEnabled)
-            CircularShuffleOrder.Persistent(controller.exoPlayer.shuffleOrder as CircularShuffleOrder)
+            shuffleSnapshot(controller.exoPlayer.shuffleOrder as CircularShuffleOrder)
         else null
         val ended = controller.playbackState == Player.STATE_ENDED
         job?.cancel()
         // Single-threaded so saves never interleave, and a queued stale save is dropped by cancel().
-        job = CoroutineScope(saveDispatcher).launch {
+        return CoroutineScope(saveDispatcher).launch {
             if (BuildConfig.DEBUG) {
                 Log.d(
                     TAG, "saving playlist (${data.mediaItems.size} items, repeat $repeatMode, " +
@@ -203,7 +219,7 @@ class LastPlayedManager(
                 putFloat("speed", playbackParameters.speed)
                 putFloat("pitch", playbackParameters.pitch)
             }
-        }
+        }.also { job = it }
     }
 
     suspend fun restore(callback: (MediaItemsWithStartPosition?, CircularShuffleOrder.Persistent) -> Unit) {
