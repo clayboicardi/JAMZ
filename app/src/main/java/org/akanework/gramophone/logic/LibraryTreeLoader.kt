@@ -217,8 +217,7 @@ class LibraryTreeLoader(
                     else -> getSongsInParent(parentId)
                 }
 
-                val finalPageSize = pageSize.coerceAtMost(200)
-                val pagedList = list.asSequence().drop(page * finalPageSize).take(finalPageSize).toList()
+                val pagedList = pageOf(list, page, pageSize)
                 LibraryResult.ofItemList(ImmutableList.copyOf(pagedList), params)
             } catch (e: Exception) {
                 Log.w(tag, "getChildren failed for $parentId", e)
@@ -315,8 +314,7 @@ class LibraryTreeLoader(
         try {
             val title = context.getString(R.string.search_query, query)
             val list = searchForMediaItem(query)
-            val finalPageSize = pageSize.coerceAtMost(200)
-            val pagedList = list.asSequence().drop(page * finalPageSize).take(finalPageSize).toList()
+            val pagedList = pageOf(list, page, pageSize)
             LibraryResult.ofItemList(ImmutableList.copyOf(queueWithTitle(pagedList, title)), params)
         } catch (e: Exception) {
             Log.w(tag, "getSearchResult failed for $query", e)
@@ -386,4 +384,16 @@ class LibraryTreeLoader(
     }
 
 
+}
+
+/**
+ * Honor the client's paging exactly: clamping the page size (it used to be capped at 200)
+ * also shifted every later page's offset and truncated large single-page requests. media3
+ * already splits big item lists across binder transactions.
+ */
+internal fun <T> pageOf(list: List<T>, page: Int, pageSize: Int): List<T> {
+    if (page < 0 || pageSize <= 0) return emptyList()
+    val from = page.toLong() * pageSize
+    if (from >= list.size) return emptyList()
+    return list.subList(from.toInt(), minOf(list.size.toLong(), from + pageSize).toInt())
 }
