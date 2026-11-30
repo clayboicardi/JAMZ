@@ -19,8 +19,7 @@ class MediaButtonReceiver : MediaButtonReceiver() {
     }
 
     override fun shouldStartForegroundService(context: Context, intent: Intent): Boolean {
-        val prefs = context.getSharedPreferences("LastPlayedManager", 0)
-        val ret = !prefs.getString("last_played_grp", null).isNullOrEmpty()
+        val ret = LastPlayedManager.hasSavedQueue(context)
         Log.i(TAG, "shouldStartForegroundService()=$ret: $intent")
         return ret
     }
