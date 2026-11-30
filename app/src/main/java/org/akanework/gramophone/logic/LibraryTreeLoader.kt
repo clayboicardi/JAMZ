@@ -163,10 +163,15 @@ class LibraryTreeLoader(
         }
         if (adapterType == -1) return emptyList()
         val sorter = Sorter(SongAdapter.MediaItemHelper, null, if (naturalOrder) Sorter.Type.NaturalOrder else null)
-        // Without a saved sort, playlists keep their own order (manual order, Recently Added
-        // recency), like the in-app playlist screen
-        return sortList(songs, adapterType, sorter,
-            if (naturalOrder) Sorter.Type.NaturalOrder else Sorter.Type.ByTitleAscending)
+        // Without a saved sort, match the in-app screens: playlists keep their own order (manual
+        // order, Recently Added recency), albums play in disc/track order (ByAlbumTitleAscending
+        // falls back to ByDiscAndTrack within one album)
+        val defaultType = when {
+            naturalOrder -> Sorter.Type.NaturalOrder
+            adapterType == LibraryAdapterTypes.ALBUM_SONGS -> Sorter.Type.ByAlbumTitleAscending
+            else -> Sorter.Type.ByTitleAscending
+        }
+        return sortList(songs, adapterType, sorter, defaultType)
     }
 
     private fun <T> sortList(list: List<T>, adapterType: Int, sorter: Sorter<T>,
