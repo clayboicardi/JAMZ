@@ -532,8 +532,8 @@ class MainActivity : BaseActivity() {
                 (intent.action == "org.akanework.gramophone.action.PLAY_MEDIA_FROM_SUGGESTION")
                 intent.data?.let {
                     try {
-                        ContentUris.parseId(it)
-                        "MediaStore:${it.lastPathSegment}"
+                        // the lookup below wants the plain numeric id, like AudioPreviewActivity sends
+                        ContentUris.parseId(it).toString()
                     } catch (_: NumberFormatException) {
                         null
                     } } else null)
