@@ -29,6 +29,7 @@ import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.appbar.AppBarLayout
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -54,6 +55,7 @@ import org.akanework.gramophone.ui.adapters.Sorter
 class SearchFragment : BaseFragment(true) {
     // TODO this class leaks InsetSourceControl
     private lateinit var editText: EditText
+    private lateinit var qTitle: Flow<String>
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -67,6 +69,7 @@ class SearchFragment : BaseFragment(true) {
         val recyclerView = rootView.findViewById<MyRecyclerView>(R.id.recyclerview)
         val searchTextFlow = MutableStateFlow(arguments?.getString("query", "") ?: "")
         val trimmedQuery = searchTextFlow.map { it.trim() }
+        qTitle = searchTextFlow.map { requireContext().getString(R.string.search_query, it) }
 
         // ── Filtered flows ──────────────────────────────────────────────
 
@@ -126,12 +129,14 @@ class SearchFragment : BaseFragment(true) {
 
         val albumAdapter = AlbumAdapter(
             fragment = this,
+            queueTitle = qTitle,
             liveData = filteredAlbumFlow.map { it.take(maxPerSection) },
             isSubFragment = R.id.search
         )
 
         val songAdapter = SongAdapter(
             this,
+            qTitle,
             filteredSongFlow.map { it.take(maxPerSection) },
             isSubFragment = R.id.search,
             allowDiffUtils = true,
@@ -175,6 +180,7 @@ class SearchFragment : BaseFragment(true) {
 
         val returnButton = rootView.findViewById<Button>(R.id.return_button)
 
+        editText.setText(searchTextFlow.value)
         editText.addTextChangedListener { rawText ->
             searchTextFlow.value = rawText?.toString() ?: ""
         }

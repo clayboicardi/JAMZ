@@ -27,7 +27,6 @@ import android.os.Bundle;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.AttributeSet;
-import android.util.Log;
 import android.util.TypedValue;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -53,9 +52,12 @@ import androidx.core.view.ScrollingView;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.core.widget.EdgeEffectCompat;
+import androidx.media3.common.util.Log;
 
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
+
+import kotlin.Pair;
 
 /**
  * NestedScrollView variant that is not a ViewGroup.
@@ -1381,14 +1383,13 @@ public abstract class ScrollingView2 extends View implements NestedScrollingChil
      * @param withNestedScrolling whether to include nested scrolling operations.
      */
     private void smoothScrollBy(int dx, int dy, int scrollDurationMs, boolean withNestedScrolling) {
-        mIsUserFlinging = false;
         int childSize = mChildHeight;
         int parentSpace = getHeight() - getPaddingTop() - getPaddingBottom();
         final int scrollY = getScrollY();
         final int maxY = Math.max(0, childSize - parentSpace);
         dy = Math.max(0, Math.min(scrollY + dy, maxY)) - scrollY;
         mScroller.startScroll(getScrollX(), scrollY, 0, dy, scrollDurationMs);
-        runAnimatedScroll(withNestedScrolling);
+        runAnimatedScroll(withNestedScrolling, false);
     }
 
     public boolean isScrolling() {
@@ -1490,23 +1491,44 @@ public abstract class ScrollingView2 extends View implements NestedScrollingChil
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
-        // TODO: is this a good idea?
-        setMeasuredDimension(getDefaultSize(getSuggestedMinimumWidth(), widthMeasureSpec),
-                getDefaultSize(getSuggestedMinimumHeight(), heightMeasureSpec));
-        onMeasureForChild(widthMeasureSpec,
+        int sidePadding = getPaddingLeft() + getPaddingRight();
+        setMeasuredDimension(Math.max(0, getDefaultSize(getSuggestedMinimumWidth(),
+                widthMeasureSpec)), getDefaultSize(getSuggestedMinimumHeight(), heightMeasureSpec));
+        int childWidthMeasureSpec = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED
+                ? MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                : MeasureSpec.makeMeasureSpec(Math.max(MeasureSpec.getSize(widthMeasureSpec)
+                                                       - sidePadding, 0),
+                MeasureSpec.getMode(widthMeasureSpec));
+        onMeasureForChild(childWidthMeasureSpec,
                 MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
-        setMeasuredDimension(getChildMeasuredWidth(),
+        setMeasuredDimension(getChildMeasuredWidth() + sidePadding,
                 getDefaultSize(getSuggestedMinimumHeight(), heightMeasureSpec));
+    }
+
+    protected boolean shouldComputeScrollInner() {
+        return false;
+    }
+
+    protected long computeScrollInner() {
+        throw new UnsupportedOperationException("computeScrollInner should be overridden");
     }
 
     @Override
     public void computeScroll() {
+        final int y;
+        final float velocity;
         if (mScroller.isFinished()) {
-            return;
+            if (!shouldComputeScrollInner()) {
+                return;
+            }
+            long scroll = computeScrollInner();
+            y = (int) scroll;
+            velocity = Float.intBitsToFloat((int) (scroll >> 32));
+        } else {
+            mScroller.computeScrollOffset();
+            y = mScroller.getCurrY();
+            velocity = mScroller.getCurrVelocity();
         }
-
-        mScroller.computeScrollOffset();
-        final int y = mScroller.getCurrY();
         int unconsumed = consumeFlingInVerticalStretch(y - mLastScrollerY);
         mLastScrollerY = y;
 
@@ -1519,8 +1541,7 @@ public abstract class ScrollingView2 extends View implements NestedScrollingChil
         final int range = getScrollRange();
 
         if (Build.VERSION.SDK_INT >= 35) {
-            Api35Impl.setFrameContentVelocity(ScrollingView2.this,
-                    Math.abs(mScroller.getCurrVelocity()));
+            Api35Impl.setFrameContentVelocity(ScrollingView2.this, Math.abs(velocity));
         }
 
         if (unconsumed != 0) {
@@ -1544,18 +1565,18 @@ public abstract class ScrollingView2 extends View implements NestedScrollingChil
             if (canOverscroll) {
                 if (unconsumed < 0) {
                     if (mEdgeGlowTop.isFinished()) {
-                        mEdgeGlowTop.onAbsorb((int) mScroller.getCurrVelocity());
+                        mEdgeGlowTop.onAbsorb((int) velocity);
                     }
                 } else {
                     if (mEdgeGlowBottom.isFinished()) {
-                        mEdgeGlowBottom.onAbsorb((int) mScroller.getCurrVelocity());
+                        mEdgeGlowBottom.onAbsorb((int) velocity);
                     }
                 }
             }
             abortAnimatedScroll();
         }
 
-        if (!mScroller.isFinished()) {
+        if (!mScroller.isFinished() || shouldComputeScrollInner()) {
             postInvalidateOnAnimation();
         } else {
             stopNestedScroll(ViewCompat.TYPE_NON_TOUCH);
@@ -1600,7 +1621,8 @@ public abstract class ScrollingView2 extends View implements NestedScrollingChil
         return pixelsConsumed;
     }
 
-    private void runAnimatedScroll(boolean participateInNestedScrolling) {
+    private void runAnimatedScroll(boolean participateInNestedScrolling, boolean fling) {
+        mIsUserFlinging = fling;
         if (participateInNestedScrolling) {
             startNestedScroll(ViewCompat.SCROLL_AXIS_VERTICAL, ViewCompat.TYPE_NON_TOUCH);
         } else {
@@ -1610,7 +1632,11 @@ public abstract class ScrollingView2 extends View implements NestedScrollingChil
         postInvalidateOnAnimation();
     }
 
-    private void abortAnimatedScroll() {
+    protected void runAnimatedScroll(boolean participateInNestedScrolling) {
+        runAnimatedScroll(participateInNestedScrolling, false);
+    }
+
+    protected void abortAnimatedScroll() {
         mScroller.abortAnimation();
         mIsUserFlinging = false;
         stopNestedScroll(ViewCompat.TYPE_NON_TOUCH);
@@ -1719,8 +1745,7 @@ public abstract class ScrollingView2 extends View implements NestedScrollingChil
         mChildWidth = r - l - getPaddingRight() - getPaddingLeft();
         mHeight = mChildHeight;
         mWidth = mChildWidth;
-        onLayoutForChild(getPaddingLeft(), getPaddingTop(), getPaddingLeft() + mChildWidth,
-                getPaddingTop() + mChildHeight);
+        onLayoutForChild(getPaddingLeft(), 0, getPaddingLeft() + mChildWidth, mChildHeight);
         mIsLayoutDirty = false;
 
         if (!mIsLaidOut) {
@@ -1765,13 +1790,12 @@ public abstract class ScrollingView2 extends View implements NestedScrollingChil
     }
 
     private void fling(int velocityY, boolean fromUser) {
-        mIsUserFlinging = fromUser;
         mScroller.fling(getScrollX(), getScrollY(), // start
                 0, velocityY, // velocities
                 0, 0, // x
                 Integer.MIN_VALUE, Integer.MAX_VALUE, // y
                 0, 0); // overscroll
-        runAnimatedScroll(true);
+        runAnimatedScroll(true, fromUser);
         if (Build.VERSION.SDK_INT >= 35) {
             Api35Impl.setFrameContentVelocity(ScrollingView2.this,
                     Math.abs(mScroller.getCurrVelocity()));

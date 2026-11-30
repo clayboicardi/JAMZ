@@ -49,16 +49,10 @@ class ExperimentalSettingsFragment : BasePreferenceFragment() {
         findPreference<Preference>("crash")!!.isVisible = BuildConfig.DEBUG
         if (!Flags.OFFLOAD)
             findPreference<Preference>("offload")!!.isVisible = false
+        if (!Flags.MQ_PREVIEW)
+            findPreference<Preference>("mq_preview")!!.isVisible = false
         if (BuildConfig.DEBUG)
             e = RuntimeException("skill issue")
-    }
-
-    override fun onResume() {
-        super.onResume()
-        CoroutineScope(Dispatchers.IO).launch {
-            val selfLogDir = File(requireContext().cacheDir, "SelfLog")
-            selfLogDir.listFiles()?.forEach(File::delete)
-        }
     }
 
     override fun onPreferenceTreeClick(preference: Preference): Boolean {

@@ -45,9 +45,7 @@
     <string name="dialog_mime">MIME-тип</string>
     <string name="dialog_year">Рік</string>
     <string name="dialog_artist">Виконавець</string>
-    <string name="opensource_info">З відкритим кодом під ліцензією GPL-3.0
-\nАвторські права %s</string>
-    <string name="playlist_favourite">Вибране</string>
+    <string name="opensource_info">З відкритим кодом під ліцензією GPL-3.0 \nАвторські права %s</string>
     <string name="home_menu_settings">Налаштування</string>
     <string name="home_menu_refresh">Пересканувати</string>
     <string name="settings_contributors">Учасники розробки</string>
@@ -110,12 +108,10 @@
     <string name="settings_player_options">Звук</string>
     <string name="settings_category_links">Посилання</string>
     <string name="settings_appearance_summary">Зовнішній вигляд застосунка</string>
-    <string name="settings_album_round_corner_summary">Включити закруглення кутів у повноекранному плеєрі</string>
     <string name="settings_player_options_summary">Якість виведення, поведінка відтворення</string>
     <string name="settings_library">Бібліотека</string>
     <string name="settings_customization">Персоналізація</string>
     <string name="settings_lyrics_center">Вирівнювання по центру</string>
-    <string name="settings_audio">Звук</string>
     <string name="settings_title_bold">Жирний заголовок</string>
     <string name="settings_color_accuracy">Точність передачі кольору</string>
     <string name="settings_lyrics_configuration_summary">Налаштуйте вигляд тексту пісні</string>
@@ -148,8 +144,6 @@
     <string name="settings_trim_lyrics">Видаліть пробіли навколо тексту пісні</string>
     <string name="settings_category_misc">Різне</string>
     <string name="sort_by_modified_date">Дата зміни</string>
-    <string name="settings_lyrics_multiline">Читання багаторядкового тексту пісень</string>
-    <string name="settings_lyrics_multiline_summary">Усі рядки між точками синхронізації розглядаються як один текст</string>
     <string name="settings_lyrics_center_summary">Використовувати вирівнювання центром для текстів пісень</string>
     <string name="settings_title_bold_summary">Використовуйте жирний заголовок для гравця програвача</string>
     <string name="current_playlist">Поточний список відтворення</string>
@@ -292,7 +286,6 @@
     <string name="settings_open_source_licenses">Ліцензії з відкритим кодом</string>
     <string name="oh_no">О ні!</string>
     <string name="send_email">Надіслати електронний лист</string>
-    <string name="send_email_manually">Будь ласка, надішліть журнал на nift4dev@gmail.com - не можу знайти поштову програму</string>
     <string name="failed_to_parse_lyric">Не вдалося проаналізувати текст</string>
     <string name="audio_signal_chain">Ланцюг звукового сигналу</string>
     <string name="audio_not_initialized">Система відтворення аудіо не ініціалізована. Спробуй щось зіграти!</string>
@@ -398,8 +391,6 @@
     <string name="settings_translation_auto_word">Автоматичні анімовані переклади</string>
     <string name="settings_translation_auto_word_summary">Застосувати лінійний градієнт до рядків перекладу під час відтворення тексту, синхронізованого словами, якщо переклади не мають метаданих синхронізації слів</string>
     <string name="cannot_find_file">Не вдається знайти цей файл</string>
-    <string name="settings_mp3_index_seeking_summary">Зчитувати весь MP3-файл у пам\'ять, як потрібно для пошуку, замість того, щоб покладатися на потенційно відсутній Xing-заголовок для VBR-пошуку. Якщо цей параметр вимкнено, за відсутності заголовка Xing буде використано пошук CBR. Добре сформований VBR MP3-файл має Xing-заголовок, отже, майже у всіх випадках цей параметр не потрібно вмикати. (Для застосування потрібно перезапустити програму)</string>
-    <string name="settings_mp3_index_seeking">Пошук індексу MP3</string>
     <string name="do_not_enter_email_enter_msg">Введіть повідомлення, а не адресу електронної пошти</string>
     <string name="log_will_auto_send">Журнали будуть надіслані автоматично, поясніть проблему</string>
     <string name="log_attachment">Журнали будуть автоматично надіслані як вкладення</string>
@@ -417,7 +408,6 @@
     <string name="refreshing_wait">Оновлення, зачекайте…</string>
     <string name="still_refreshing">Освіжаючий, крок %1$d/%2$d: %3$s</string>
     <string name="refresh_did_you_know">Gramophone запитує оновлений список пісень під час кожного запуску програми, і поки Gramophone працює, він також автоматично виявляє нові медіафайли. Кнопка \"Оновити\" не перезавантажить медіафайли у Gramophone, натомість вона попросить вашу систему повторно відсканувати всі файли з усіх під\'єднаних постійних накопичувачів (саме тому це займе деякий час). Це означає, що якщо ваша система або інші програми не працюють несправно, вам ніколи не доведеться користуватися цією функцією.\n\nНе вистачає деяких пісень? Переконайтеся, що в Налаштуваннях &gt; Поведінка ввімкнено фільтр мінімальної довжини та чорний список папок, і переконайтеся, що ці параметри встановлено на очікувані значення. Щоб дізнатися більше про можливі причини, перегляньте наш список поширених запитань.</string>
-    <string name="playlist_editing_pref_desc">Дозволяє додавати пісні до списків відтворення (переміщення/видалення ще не реалізовано)</string>
     <string name="no_app_found">Не знайдено жодної програми, яка може це зробити</string>
     <string name="contributors_nift4">Розробник / Провідний розробник</string>
     <string name="contributors_123duo3">Свинцевий дизайнер</string>
@@ -449,13 +439,12 @@
     </plurals>
     <string name="settings_cookie_summary">Зробіть обкладинку альбому у формі печива</string>
     <string name="settings_cookie_info">Обкладинка для печива</string>
-    <string name="settings_pure_dark">Чисто темна тема</string>
     <string name="settings_pure_dark_summary">Тема, де всі поверхні в додатку повністю чорні (може спричинити чорний ефект на OLED-дисплеях)</string>
     <string name="settings_stop_on_dismiss">Зупинити при закритті</string>
     <string name="settings_stop_on_dismiss_summary">Зупинити відтворення, коли завдання програми видалено з нещодавніх</string>
     <string name="compact_grid">Сітка (компактна)</string>
     <string name="sort_by_album_year">Рік випуску альбому</string>
-    <string name="sort_by_album_artist_year"><![CDATA[Album artist -> рік]]></string>
+    <string name="sort_by_album_artist_year"><![CDATA[Album artist -&gt; рік]]></string>
     <string name="forbidden_symbol_error">Недійсний символ в імені</string>
     <string name="translators">Перекладачі</string>
     <string name="settings_replaygain">ReplayGain</string>
@@ -481,7 +470,7 @@
     <string name="settings_replaygain_no_rg_amp_desc">Зменште гучність гучних пісень, які не мають тегів ReplayGain</string>
     <string name="settings_replaygain_preamp_desc">Збільшуйте або зменшуйте гучність пісень за допомогою тегів ReplayGain. Вищі значення можуть призвести до втрати динаміки через запобігання обрізанню.</string>
     <string name="settings_replaygain_mode_desc">«Smart» автоматично зберігає динаміку альбому лише під час послідовного відтворення пісень з альбому.</string>
-    <string name="sort_by_artist_year"><![CDATA[Виконавець -> рік]]></string>
+    <string name="sort_by_artist_year"><![CDATA[Виконавець -&gt; рік]]></string>
     <string name="clear_queue">Очистити чергу</string>
     <string name="contributors_saladnoober">Гарантія якості</string>
     <string name="actions_query_shuffle_all_songs">перемішати всі пісні</string>
@@ -492,7 +481,4 @@
     <string name="actions_query_start_random_music">увімкнути випадкову музику</string>
     <string name="actions_query_start_random_songs">запускати випадкові пісні</string>
     <string name="actions_query_shuffle_specific">перетасувати $item_name</string>
-    <string name="offload_enabled_no_gapless">Завжди ввімкнено, але без безперервного розвантаження</string>
-    <string name="please_allow_to_delete">Натисніть «Дозволити», щоб видалити файли</string>
-    <string name="choose_sd">Виберіть %s</string>
 </resources>

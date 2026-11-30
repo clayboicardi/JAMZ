@@ -1,3 +1,20 @@
+/*
+ *     Copyright (C) 2025 The Gramophone authors
+ *
+ *     Gramophone is free software: you can redistribute it and/or modify
+ *     it under the terms of the GNU General Public License as published by
+ *     the Free Software Foundation, either version 3 of the License, or
+ *     (at your option) any later version.
+ *
+ *     Gramophone is distributed in the hope that it will be useful,
+ *     but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *     GNU General Public License for more details.
+ *
+ *     You should have received a copy of the GNU General Public License
+ *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package org.akanework.gramophone
 
 import androidx.media3.common.MimeTypes
@@ -447,9 +464,23 @@ class LrcUtilsTest {
     }
 
     @Test
+    fun testParserSkippedDoesNotEatNewlines() {
+        assertEquals(listOf("Hello" to null, "" to null, "It's me" to null),
+            parse("Hello\n\nIt's me", mustSkip = true)!!.unsyncedText)
+        assertEquals(listOf("Hello" to null, "" to null, "It's me" to null, "" to null),
+            parse("Hello\n\nIt's me\n", mustSkip = true)!!.unsyncedText)
+    }
+
+    @Test
     fun testParserTtmlTemplate() {
-        val ttml = parseSynced(LrcTestData.TTML_DEATH_BED)
-        assertEquals(LrcTestData.TTML_DEATH_BED_PARSED, ttml)
+        val ttml = parseSynced(LrcTestData2.TTML_DEATH_BED)
+        assertEquals(LrcTestData2.TTML_DEATH_BED_PARSED, ttml)
+    }
+
+    @Test
+    fun testParserTtmlTemplate2() {
+        val ttml = parseSynced(LrcTestData2.TTML_SATISIFED)
+        assertEquals(LrcTestData2.TTML_SATISFIED_PARSED, ttml)
     }
 
     @Test

@@ -28,7 +28,9 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.RecyclerView
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
 import me.zhanghai.android.fastscroll.PopupTextProvider
 import org.akanework.gramophone.R
 import org.akanework.gramophone.logic.enableEdgeToEdgePaddingListener
@@ -52,6 +54,10 @@ import org.akanework.gramophone.ui.adapters.Sorter
  * @author nift4
  */
 class AdapterFragment : BaseFragment(null) {
+    companion object {
+        private const val TAG = "AdapterFragment"
+    }
+
     private lateinit var adapter: BaseInterface<*>
     private lateinit var recyclerView: MyRecyclerView
     private var pendingRequest: Bundle? = null
@@ -69,7 +75,7 @@ class AdapterFragment : BaseFragment(null) {
         recyclerView = rootView.findViewById(R.id.recyclerview)
         recyclerView.setRecycledViewPool((requireParentFragment() as ViewPagerFragment).recycledViewPool)
         recyclerView.enableEdgeToEdgePaddingListener()
-        adapter = createAdapter()
+        adapter = createAdapter(savedInstanceState)
         recyclerView.adapter = adapter.concatAdapter
         recyclerView.setAppBar((requireParentFragment() as ViewPagerFragment).appBarLayout)
         recyclerView.fastScroll(adapter, adapter.itemHeightHelper)
@@ -88,6 +94,10 @@ class AdapterFragment : BaseFragment(null) {
         super.onDestroyView()
     }
 
+    fun onTabReselected() {
+        adapter.onTabReselected()
+    }
+
     fun startRequest(sender: IntentSender, data: Bundle) {
         pendingRequest = data
         intentSender.launch(IntentSenderRequest.Builder(sender).build())
@@ -98,18 +108,22 @@ class AdapterFragment : BaseFragment(null) {
         if (pendingRequest != null) {
             outState.putBundle("pendingRequest", pendingRequest)
         }
+        if (adapter is DetailedFolderAdapter) {
+            (adapter as DetailedFolderAdapter).onSaveInstanceState(outState)
+        }
     }
 
-    private fun createAdapter(): BaseInterface<*> {
+    private fun createAdapter(savedInstanceState: Bundle?): BaseInterface<*> {
         val id = arguments?.getInt("ID", -1)
+        val qTitle = getQueueTitle()
         return when (id) {
-            R.id.songs -> SongAdapter(this)
-            R.id.albums -> AlbumAdapter(this)
+            R.id.songs -> SongAdapter(this, qTitle)
+            R.id.albums -> AlbumAdapter(this, qTitle)
             R.id.artists -> ArtistAdapter(this)
             R.id.genres -> GenreAdapter(this)
             R.id.dates -> DateAdapter(this)
-            R.id.folders -> DetailedFolderAdapter(this, false)
-            R.id.detailed_folders -> DetailedFolderAdapter(this, true)
+            R.id.folders -> DetailedFolderAdapter(this, false, savedInstanceState)
+            R.id.detailed_folders -> DetailedFolderAdapter(this, true, savedInstanceState)
             R.id.playlists -> PlaylistAdapter(this)
             -1, null -> throw IllegalArgumentException("unset ID value")
             else -> throw IllegalArgumentException("invalid ID value")
@@ -119,11 +133,28 @@ class AdapterFragment : BaseFragment(null) {
         }
     }
 
+    fun getQueueTitle(): Flow<String> {
+        val stringId = when (arguments?.getInt("ID", -1)) {
+            R.id.songs -> R.string.category_songs
+            R.id.albums -> R.string.category_albums
+            R.id.artists -> R.string.category_artists
+            R.id.genres -> R.string.category_genres
+            R.id.dates -> R.string.category_dates
+            R.id.folders -> R.string.folders
+            R.id.detailed_folders -> R.string.folders
+            R.id.playlists -> R.string.category_playlists
+            -1, null -> throw IllegalArgumentException("unset ID value")
+            else -> throw IllegalArgumentException("invalid ID value")
+        }
+        return flowOf(requireContext().getString( stringId))
+    }
+
     abstract class BaseInterface<T : RecyclerView.ViewHolder>
         : MyRecyclerView.Adapter<T>(), PopupTextProvider {
         abstract val concatAdapter: ConcatAdapter
         abstract val itemHeightHelper: ItemHeightHelper?
         var onFullyDrawnListener: (() -> Unit)? = null
+        abstract fun onTabReselected()
         protected fun reportFullyDrawn() {
             onFullyDrawnListener?.invoke()
             onFullyDrawnListener = null

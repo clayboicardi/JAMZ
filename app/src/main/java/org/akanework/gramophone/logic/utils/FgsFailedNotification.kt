@@ -32,7 +32,7 @@ object FgsFailedNotification {
             NotificationChannelCompat.Builder(
                 NOTIFY_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_HIGH
             ).apply {
-                setName(context.getString(R.string.fgs_failed_channel))
+                setName(context.getString(R.string.error_in_bg))
                 setVibrationEnabled(true)
                 setVibrationPattern(longArrayOf(0L, 200L))
                 setLightsEnabled(false)

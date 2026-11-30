@@ -18,7 +18,7 @@
 package org.akanework.gramophone.ui
 
 import android.annotation.SuppressLint
-import android.app.Activity
+import android.app.AlertDialog
 import android.app.NotificationManager
 import android.app.SearchManager
 import android.app.assist.AssistContent
@@ -36,10 +36,13 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.StrictMode
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Choreographer
+import android.view.SearchEvent
 import android.view.ViewGroup
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
@@ -48,15 +51,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
-import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.net.toUri
+import androidx.core.os.BundleCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks
 import androidx.fragment.app.commit
+import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.Log
@@ -64,15 +68,22 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import coil3.imageLoader
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.akanework.gramophone.BuildConfig
 import org.akanework.gramophone.R
+import org.akanework.gramophone.logic.dpToPx
 import org.akanework.gramophone.logic.enableEdgeToEdgeProperly
 import org.akanework.gramophone.logic.getBooleanStrict
 import org.akanework.gramophone.logic.gramophoneApplication
@@ -85,10 +96,16 @@ import org.akanework.gramophone.logic.ui.BaseActivity
 import org.akanework.gramophone.ui.adapters.PlaylistAdapter
 import org.akanework.gramophone.ui.components.PlayerBottomSheet
 import org.akanework.gramophone.ui.fragments.BaseFragment
+import org.akanework.gramophone.ui.fragments.GeneralSubFragment
 import org.akanework.gramophone.ui.fragments.SearchFragment
 import org.akanework.gramophone.ui.fragments.ViewPagerFragment
+import org.nift4.mediastorecompat.MediaStoreCompat
+import uk.akane.libphonograph.dynamicitem.Favorite
 import uk.akane.libphonograph.manipulator.ItemManipulator
+import uk.akane.libphonograph.manipulator.PlaylistSerializer
+import uk.akane.libphonograph.manipulator.PlaylistSerializer.Entry
 import java.io.File
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * MainActivity:
@@ -104,6 +121,8 @@ class MainActivity : BaseActivity() {
         const val PLAYBACK_AUTO_START_FOR_FGS = "AutoStartFgs"
         const val PLAYBACK_AUTO_PLAY_ID = "AutoStartId"
         const val PLAYBACK_AUTO_PLAY_POSITION = "AutoStartPos"
+        const val FAVORITE_ENTRY = "FavoriteEntry"
+        const val FAVORITE_STATE = "FavoriteState"
     }
 
     // Import our viewModels.
@@ -116,16 +135,20 @@ class MainActivity : BaseActivity() {
     private var ready = false
     lateinit var playerBottomSheet: PlayerBottomSheet
         private set
-    private lateinit var intentDelete: ActivityResultLauncher<Intent>
     private lateinit var intentSenderDelete: ActivityResultLauncher<IntentSenderRequest>
     private lateinit var addToPlaylistIntentSender: ActivityResultLauncher<IntentSenderRequest>
-    private var pendingRequest: Bundle? = null
+    private lateinit var markIsFavoriteStatusIntentSender: ActivityResultLauncher<IntentSenderRequest>
+    private var pendingPlaylistRequest: Bundle? = null
     private var pendingDeleteRequest: Bundle? = null
+    private var pendingMarkIsFavoriteRequest: Bundle? = null
 
-    fun updateLibrary(then: (() -> Unit)? = null) {
+    fun updateLibrary(smartScanFirst: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+                      then: (() -> Unit)? = null) {
         // If library load takes more than 2s, exit splash to avoid ANR
         if (!ready) handler.postDelayed(reportFullyDrawnRunnable, 2000)
         CoroutineScope(Dispatchers.Default).launch {
+            if (smartScanFirst)
+                MediaStoreCompat.smartScan(this@MainActivity.gramophoneApplication)
             this@MainActivity.gramophoneApplication.reader.refresh()
             withContext(Dispatchers.Main) {
                 onLibraryLoaded()
@@ -144,36 +167,39 @@ class MainActivity : BaseActivity() {
         lifecycle.addObserver(controllerViewModel)
         enableEdgeToEdgeProperly()
         if (savedInstanceState?.containsKey("AddToPlaylistPendingRequest") == true) {
-            pendingRequest = savedInstanceState.getBundle("AddToPlaylistPendingRequest")
+            pendingPlaylistRequest = savedInstanceState.getBundle("AddToPlaylistPendingRequest")
         }
         if (savedInstanceState?.containsKey("DeletePendingRequest") == true) {
             pendingDeleteRequest = savedInstanceState.getBundle("DeletePendingRequest")
         }
-        intentDelete =
-            registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-                val req = pendingDeleteRequest
-                    ?: throw IllegalStateException("pending delete request is null")
-                pendingDeleteRequest = null
-                CoroutineScope(Dispatchers.Default).launch {
-                    ItemManipulator.continueDeleteFromIntent(this@MainActivity, it.resultCode, it.data, req)
-                }
-            }
+        if (savedInstanceState?.containsKey("pendingMarkIsFavoriteRequest") == true) {
+            pendingMarkIsFavoriteRequest = savedInstanceState.getBundle("pendingMarkIsFavoriteRequest")
+        }
         intentSenderDelete =
             registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
                 val req = pendingDeleteRequest
                     ?: throw IllegalStateException("pending delete request is null")
                 pendingDeleteRequest = null
                 CoroutineScope(Dispatchers.Default).launch {
-                    ItemManipulator.continueDeleteFromPendingIntent(this@MainActivity, it.resultCode, req)
+                    ItemManipulator.continueDeleteFromPendingIntent(this@MainActivity, it.resultCode, it.data, req)
                 }
             }
         addToPlaylistIntentSender =
             registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
-                val req = pendingRequest
+                val req = pendingPlaylistRequest
                     ?: throw IllegalStateException("pending playlist add request is null")
-                pendingRequest = null
+                pendingPlaylistRequest = null
                 CoroutineScope(Dispatchers.Default).launch {
                     doAddToPlaylist(it.resultCode, req)
+                }
+            }
+        markIsFavoriteStatusIntentSender =
+            registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+                val req = pendingMarkIsFavoriteRequest
+                    ?: throw IllegalStateException("pending favorite request is null")
+                pendingMarkIsFavoriteRequest = null
+                CoroutineScope(Dispatchers.Default).launch {
+                    doMarkIsFavoriteStatus(it.resultCode, req)
                 }
             }
         // TODO: should Activity.setMediaController() or Activity.setVolumeControlStream() be
@@ -235,8 +261,9 @@ class MainActivity : BaseActivity() {
             handler.post { maybeReportFullyDrawn() }
     }
 
-    @OptIn(FlowPreview::class)
-    fun addToPlaylistDialog(song: File?) {
+    @OptIn(FlowPreview::class, InternalCoroutinesApi::class)
+    fun addToPlaylistDialog(item: MediaItem) {
+        val song = Entry.ofMediaItem(item)
         if (song == null) {
             Toast.makeText(
                 this@MainActivity,
@@ -245,82 +272,84 @@ class MainActivity : BaseActivity() {
             ).show()
             return
         }
-        val playlists = runBlocking { reader.playlistListFlow.first().filter { it.id != null } }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.add_to_playlist)
-            .setIcon(R.drawable.ic_playlist_play)
-            .setItems((playlists.map {
-                it.title ?: it.path?.absolutePath ?: it.id.toString()
-            } + getString(R.string.create_playlist)).toTypedArray())
-            { _, item ->
-                if (playlists.size == item) {
-                    PlaylistAdapter.playlistNameDialog(this, R.string.create_playlist, "") { name ->
-                        CoroutineScope(Dispatchers.Default).launch {
-                            val f = try {
-                                ItemManipulator.createPlaylist(this@MainActivity, name)
-                            } catch (e: Exception) {
-                                Log.e("MainActivity", Log.getThrowableString(e)!!)
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        getString(
-                                            R.string.create_failed_playlist,
-                                            e.javaClass.name + ": " + e.message
-                                        ),
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                                return@launch
-                            }
-                            try {
-                                ItemManipulator.setPlaylistContent(
-                                    this@MainActivity,
-                                    f,
-                                    listOf(song)
-                                )
-                            } catch (e: Exception) {
-                                Log.e("MainActivity", Log.getThrowableString(e)!!)
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        getString(
-                                            R.string.edit_playlist_failed,
-                                            e.javaClass.name + ": " + e.message
-                                        ),
-                                        Toast.LENGTH_LONG
-                                    ).show()
+        lifecycleScope.launch(Dispatchers.Default) {
+            val job = async(start = CoroutineStart.UNDISPATCHED) {
+                reader.playlistListFlow.first().filter { it.title != null }
+            }
+            val maybeValue = withTimeoutOrNull(300.milliseconds) {
+                job.await()
+            }
+            val playlists = maybeValue ?: run {
+                launch(Dispatchers.Main) {
+                    withContext(NonCancellable) {
+                        val progressBar = ProgressBar(this@MainActivity)
+                        val padding = 20.dpToPx(this@MainActivity)
+                        progressBar.isIndeterminate = true
+                        progressBar.setPadding(0, padding / 2, 0, padding)
+                        val d = MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle(R.string.loading_playlists)
+                            .setView(progressBar)
+                            .setCancelable(false)
+                            .show()
+                        job.invokeOnCompletion {
+                            launch(Dispatchers.Main, start = CoroutineStart.ATOMIC) {
+                                withContext(NonCancellable) {
+                                    d.dismiss()
                                 }
                             }
                         }
                     }
-                    return@setItems
                 }
-                val pl = playlists[item]
-                setPlaylist(
-                    pl.path!!, ContentUris.withAppendedId(
-                        @Suppress("deprecation") MediaStore.Audio.Playlists.getContentUri("external"),
-                        pl.id!!
-                    ), true, listOf(song)
-                )
+                job.await()
             }
-            .setNegativeButton(android.R.string.cancel) { _, _ -> }
-            .show()
+            launch(Dispatchers.Main) {
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(R.string.add_to_playlist)
+                    .setIcon(R.drawable.ic_playlist_play)
+                    .setItems((playlists.map {
+                        if (it is Favorite) getString(R.string.playlist_favourite) else
+                            it.title ?: it.path?.absolutePath ?: it.id.toString()
+                    } + getString(R.string.create_playlist)).toTypedArray())
+                    { _, item ->
+                        if (playlists.size == item) {
+                            PlaylistAdapter.playlistNameDialog(this@MainActivity,
+                                R.string.create_playlist, "",
+                                { ItemManipulator.getDefaultPlaylistFile(it) }) { name ->
+                                addToPlaylist(null, name, listOf(song))
+                            }
+                            return@setItems
+                        }
+                        val pl = playlists[item]
+                        addToPlaylist(
+                            ContentUris.withAppendedId(
+                                @Suppress("deprecation") MediaStore.Audio.Playlists.EXTERNAL_CONTENT_URI,
+                                pl.id!!
+                            ), null, listOf(song)
+                        )
+                    }
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> }
+                    .show()
+            }
+        }
     }
 
-    fun setPlaylist(playlist: File, uri: Uri, addToEnd: Boolean, songs: List<File>) {
-        setPlaylist(playlist, uri, addToEnd, ArrayList(songs.map { it.absolutePath }))
-    }
-
-    fun setPlaylist(playlist: File, uri: Uri, addToEnd: Boolean, songs: ArrayList<String>) {
+    fun addToPlaylist(uri: Uri?, name: File?, songs: List<Entry>) {
         val data = Bundle().apply {
-            putBoolean("AddToEnd", addToEnd)
-            putStringArrayList("Songs", songs)
-            putString("PlaylistPath", playlist.absolutePath)
+            putParcelableArrayList("Songs", ArrayList(songs))
+            putParcelable("Uri", uri)
+            putString("Name", name?.path)
         }
         CoroutineScope(Dispatchers.Default).launch {
-            if (ItemManipulator.needRequestWrite(this@MainActivity, uri)) {
-                pendingRequest = data
-                val pendingIntent = MediaStore.createWriteRequest(contentResolver, listOf(uri))
+            val token = if (uri != null) {
+                MediaStoreCompat.needRequestBytesWrite(this@MainActivity, uri)
+            } else {
+                MediaStoreCompat.needRequestCreate(this@MainActivity,
+                    name!!.path)
+            }
+            if (token != null) {
+                pendingPlaylistRequest = data
+                val pendingIntent = MediaStoreCompat.createWriteRequest(this@MainActivity,
+                    listOf(token))
                 addToPlaylistIntentSender.launch(
                     IntentSenderRequest.Builder(pendingIntent.intentSender).build()
                 )
@@ -330,17 +359,36 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    fun runIntentForDelete(intent: Intent, bundle: Bundle) {
-        try {
-            intentDelete.launch(intent)
-            pendingDeleteRequest = bundle
-        } catch (e: ActivityNotFoundException) {
-            Log.e("MainActivity", "error launching intent", e)
-            CoroutineScope(Dispatchers.Default).launch {
-                ItemManipulator.continueDeleteFromIntent(
-                    this@MainActivity, RESULT_CANCELED,
-                    Intent(), bundle
+    fun markIsFavoriteStatus(songs: List<Entry>, favorite: Boolean) {
+        CoroutineScope(Dispatchers.Default).launch {
+            val uri = gramophoneApplication.reader.playlistListFlow.map { it.find { p -> p is
+                    Favorite } }.first()?.id?.let {
+                    ContentUris.withAppendedId(@Suppress("deprecation")
+                    MediaStore.Audio.Playlists.EXTERNAL_CONTENT_URI, it)
+                }
+            val data = Bundle().apply {
+                putParcelableArrayList("Songs", ArrayList(songs))
+                putParcelable("Uri", uri)
+                putBoolean("Favorite", favorite)
+            }
+            val token = if (uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                MediaStoreCompat.needRequestAdoption(this@MainActivity, uri)
+            } else if (uri != null) {
+                MediaStoreCompat.needRequestBytesWrite(this@MainActivity, uri)
+            } else {
+                MediaStoreCompat.needRequestCreate(this@MainActivity,
+                    ItemManipulator.getDefaultPlaylistFile(
+                        ItemManipulator.FAVORITES).path)
+            }
+            if (token != null) {
+                pendingMarkIsFavoriteRequest = data
+                val pendingIntent = MediaStoreCompat.createWriteRequest(this@MainActivity,
+                    listOf(token))
+                markIsFavoriteStatusIntentSender.launch(
+                    IntentSenderRequest.Builder(pendingIntent.intentSender).build()
                 )
+            } else {
+                doMarkIsFavoriteStatus(RESULT_OK, data)
             }
         }
     }
@@ -353,30 +401,43 @@ class MainActivity : BaseActivity() {
             Log.e("MainActivity", "error launching intent", e)
             CoroutineScope(Dispatchers.Default).launch {
                 ItemManipulator.continueDeleteFromPendingIntent(
-                    this@MainActivity, RESULT_CANCELED,
-                    bundle
+                    this@MainActivity, RESULT_FIRST_USER,
+                    null, bundle
                 )
             }
         }
     }
 
-    private suspend fun doAddToPlaylist(resultCode: Int, data: Bundle) {
+    private suspend fun doMarkIsFavoriteStatus(resultCode: Int, data: Bundle) {
         if (resultCode == RESULT_OK) {
-            val add = data.getBoolean("AddToEnd")
-            val path = File(data.getString("PlaylistPath")!!)
-            val songs = data.getStringArrayList("Songs")!!.map { File(it) }
+            var uriIn = BundleCompat.getParcelable(data, "Uri", Uri::class.java)
+            if (uriIn != null) {
+                uriIn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    MediaStoreCompat.adoptFile(this@MainActivity, uriIn)
+                } else uriIn
+            }
+            val songs = BundleCompat.getParcelableArrayList(data, "Songs",
+                Entry::class.java)!!
+            val favorite = data.getBoolean("Favorite")
             try {
-                if (add)
-                    ItemManipulator.addToPlaylist(this@MainActivity, path, songs)
-                else
-                    ItemManipulator.setPlaylistContent(this@MainActivity, path, songs)
+                val uri = uriIn ?: ItemManipulator.createPlaylist(this,
+                    ItemManipulator.getDefaultPlaylistFile(ItemManipulator.FAVORITES))
+                val readback = if (uriIn != null) ItemManipulator.readbackPlaylist(this,
+                    uri) else PlaylistSerializer.Playlist.create()
+                val newSongs = readback.copy(entries = if (favorite) {
+                    readback.entries + songs
+                } else {
+                    readback.entries.filter { songs.find { candidate -> candidate.fuzzyEquals(it) } == null }
+                })
+                ItemManipulator.setPlaylistContent(this, uri, newSongs,
+                    uriIn == null)
             } catch (e: Exception) {
                 Log.e("MainActivity", Log.getThrowableString(e)!!)
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         this@MainActivity,
                         getString(
-                            R.string.edit_playlist_failed,
+                            R.string.edit_favorites_failed,
                             e.javaClass.name + ": " + e.message
                         ),
                         Toast.LENGTH_LONG
@@ -387,7 +448,46 @@ class MainActivity : BaseActivity() {
             withContext(Dispatchers.Main) {
                 Toast.makeText(
                     this@MainActivity,
-                    getString(R.string.edit_playlist_failed, "$resultCode"),
+                    getString(R.string.edit_favorites_failed, "$resultCode"),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private suspend fun doAddToPlaylist(resultCode: Int, data: Bundle) {
+        val uriIn = BundleCompat.getParcelable(data, "Uri", Uri::class.java)
+        val errorString = if (uriIn != null) R.string.edit_playlist_failed else
+            R.string.create_failed_playlist
+        if (resultCode == RESULT_OK) {
+            val name = if (uriIn == null) data.getString("Name")!! else null
+            val songs = BundleCompat.getParcelableArrayList(data, "Songs",
+                Entry::class.java)!!
+            try {
+                val readback = if (uriIn != null) ItemManipulator.readbackPlaylist(this,
+                    uriIn) else PlaylistSerializer.Playlist.create()
+                val uri = uriIn ?: ItemManipulator.createPlaylist(this,
+                    File(name!!))
+                ItemManipulator.setPlaylistContent(this, uri, readback
+                    .copy(entries = readback.entries + songs), uriIn == null)
+            } catch (e: Exception) {
+                Log.e("MainActivity", Log.getThrowableString(e)!!)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(
+                            errorString,
+                            e.javaClass.name + ": " + e.message
+                        ),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        } else {
+            withContext(Dispatchers.Main) {
+                Toast.makeText(
+                    this@MainActivity,
+                    getString(errorString, "$resultCode"),
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -396,11 +496,14 @@ class MainActivity : BaseActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (pendingRequest != null) {
-            outState.putBundle("AddToPlaylistPendingRequest", pendingRequest)
+        if (pendingPlaylistRequest != null) {
+            outState.putBundle("AddToPlaylistPendingRequest", pendingPlaylistRequest)
         }
         if (pendingDeleteRequest != null) {
             outState.putBundle("DeletePendingRequest", pendingDeleteRequest)
+        }
+        if (pendingMarkIsFavoriteRequest != null) {
+            outState.putBundle("pendingMarkIsFavoriteRequest", pendingMarkIsFavoriteRequest)
         }
     }
 
@@ -414,8 +517,17 @@ class MainActivity : BaseActivity() {
 
     private fun doPlayFromIntent(intent: Intent) {
         Log.i("MainActivity", "doPlayFromIntent($intent)")
+        val autoPlayId = intent.extras?.getString(PLAYBACK_AUTO_PLAY_ID) ?: (if
+                (intent.action == "org.akanework.gramophone.action.PLAY_MEDIA_FROM_SUGGESTION")
+                intent.data?.let {
+                    try {
+                        ContentUris.parseId(it)
+                        "MediaStore:${it.lastPathSegment}"
+                    } catch (_: NumberFormatException) {
+                        null
+                    } } else null)
         var willAutoPlayLater = false
-        intent.extras?.getString(PLAYBACK_AUTO_PLAY_ID)?.let { id ->
+        autoPlayId?.let { id ->
             willAutoPlayLater = true
             val pos =
                 intent.extras?.getLong(PLAYBACK_AUTO_PLAY_POSITION, C.TIME_UNSET) ?: C.TIME_UNSET
@@ -448,12 +560,24 @@ class MainActivity : BaseActivity() {
                 dispose()
             }
         }
+        IntentCompat.getParcelableExtra(intent, FAVORITE_ENTRY, Entry::class.java)
+            ?.let {
+                val state = intent.getBooleanExtra(FAVORITE_STATE, false)
+                markIsFavoriteStatus(listOf(it), state)
+            }
+        if (intent.action == Intent.ACTION_VIEW) {
+            val id = intent.getStringExtra("playlist")?.toLongOrNull()
+            if (id != null) {
+                startFragment(GeneralSubFragment()) {
+                    putString("Id", id.toString())
+                    putInt("Item", R.id.playlist)
+                }
+            }
+        }
         if (intent.action == Intent.ACTION_SEARCH ||
             intent.action == "com.google.android.gms.actions.SEARCH_ACTION") {
             startFragment(SearchFragment()) {
-                Bundle().apply {
-                    putString("query", intent.getStringExtra(SearchManager.QUERY))
-                }
+                putString("query", intent.getStringExtra(SearchManager.QUERY))
             }
         }
         if (intent.action == MediaStore.INTENT_ACTION_MEDIA_SEARCH
@@ -552,11 +676,9 @@ class MainActivity : BaseActivity() {
                 }
             } else {
                 startFragment(SearchFragment()) {
-                    Bundle().apply {
-                        putString("query", intent.getStringExtra(SearchManager.QUERY))
-                        // TODO: support sub queries or at least focus to use a different type of
-                        //  search fragment.
-                    }
+                    putString("query", mainQuery)
+                    // TODO: support sub queries or at least focus to use a different type of
+                    //  search fragment.
                 }
             }
         }
@@ -592,6 +714,15 @@ class MainActivity : BaseActivity() {
         }
     }
 
+    override fun onSearchRequested(): Boolean {
+        startFragment(SearchFragment())
+        return true
+    }
+
+    override fun onSearchRequested(searchEvent: SearchEvent?): Boolean {
+        return onSearchRequested()
+    }
+
     // https://twitter.com/Piwai/status/1529510076196630528
     override fun reportFullyDrawn() {
         handler.removeCallbacks(reportFullyDrawnRunnable)
@@ -611,7 +742,6 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    @RequiresApi(23)
     override fun onProvideAssistContent(outContent: AssistContent?) {
         super.onProvideAssistContent(outContent)
 
@@ -628,16 +758,15 @@ class MainActivity : BaseActivity() {
                 val item = instance.currentMediaItem
                 val uri = item?.requestMetadata?.mediaUri
                     ?: item?.localConfiguration?.uri
-                val contentUri = if (uri?.scheme == "file") {
-                    FileProvider.getUriForFile(
-                        this,
-                        "$packageName.fileProvider",
-                        File(uri.path!!)
-                    )
-                } else uri
-                if (contentUri != null) {
-                    outContent.clipData = ClipData.newUri(contentResolver,
-                        item?.mediaMetadata?.title ?: "", contentUri)
+                val strict = StrictMode.getThreadPolicy()
+                try {
+                    StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.LAX)
+                    if (uri != null) {
+                        outContent.clipData = ClipData.newUri(contentResolver,
+                            item?.mediaMetadata?.title ?: "", uri)
+                    }
+                } finally {
+                    StrictMode.setThreadPolicy(strict)
                 }
             } catch (e: Exception) {
                 Log.e("MainActivity", "unable to generate clip data", e)

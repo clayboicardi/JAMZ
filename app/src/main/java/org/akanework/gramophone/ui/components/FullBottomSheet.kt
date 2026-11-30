@@ -1,3 +1,20 @@
+/*
+ *     Copyright (C) 2023 Akane Foundation
+ *
+ *     Gramophone is free software: you can redistribute it and/or modify
+ *     it under the terms of the GNU General Public License as published by
+ *     the Free Software Foundation, either version 3 of the License, or
+ *     (at your option) any later version.
+ *
+ *     Gramophone is distributed in the hope that it will be useful,
+ *     but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *     GNU General Public License for more details.
+ *
+ *     You should have received a copy of the GNU General Public License
+ *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package org.akanework.gramophone.ui.components
 
 import android.animation.Animator
@@ -6,17 +23,22 @@ import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
-import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.DialogInterface
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Build
-import android.provider.MediaStore
+import android.os.Bundle
+import android.os.Parcelable
 import android.text.format.DateFormat
 import android.util.AttributeSet
+import android.view.AbsSavedState
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -26,10 +48,17 @@ import android.view.WindowInsets
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
+import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.SeekBar
 import android.widget.TextView
-import androidx.activity.result.IntentSenderRequest
+import androidx.activity.viewModels
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.appcompat.widget.TooltipCompat
@@ -37,15 +66,22 @@ import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
+import androidx.core.animation.addListener
+import androidx.core.animation.doOnEnd
 import androidx.core.content.edit
 import androidx.core.graphics.Insets
 import androidx.core.graphics.TypefaceCompat
+import androidx.core.os.BundleCompat
 import androidx.core.view.HapticFeedbackConstantsCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isInvisible
+import androidx.core.view.isVisible
+import androidx.core.view.postOnAnimationDelayed
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.TextViewCompat
+import androidx.core.widget.addTextChangedListener
+import androidx.lifecycle.ViewModel
 import androidx.media3.common.C
 import androidx.media3.common.HeartRating
 import androidx.media3.common.MediaItem
@@ -59,6 +95,7 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import androidx.preference.PreferenceManager
 import coil3.asDrawable
+import coil3.dispose
 import coil3.imageLoader
 import coil3.request.Disposable
 import coil3.request.ImageRequest
@@ -77,6 +114,7 @@ import com.google.android.material.slider.Slider
 import com.google.android.material.timepicker.MaterialTimePicker
 import com.google.android.material.timepicker.TimeFormat
 import com.google.common.util.concurrent.Futures
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -99,7 +137,6 @@ import org.akanework.gramophone.logic.getIntStrict
 import org.akanework.gramophone.logic.getLyrics
 import org.akanework.gramophone.logic.getTimer
 import org.akanework.gramophone.logic.playOrPause
-import org.akanework.gramophone.logic.requireMediaStoreId
 import org.akanework.gramophone.logic.setTextAnimation
 import org.akanework.gramophone.logic.setTimer
 import org.akanework.gramophone.logic.startAnimation
@@ -120,6 +157,10 @@ import uk.akane.libphonograph.items.artistId
 import uk.akane.libphonograph.manipulator.ItemManipulator
 import org.akanework.gramophone.logic.utils.VisualizerProcessor
 import kotlin.math.abs
+import uk.akane.libphonograph.manipulator.PlaylistSerializer.Entry
+import java.text.NumberFormat
+import java.text.ParseException
+import kotlin.math.max
 import kotlin.math.min
 
 @SuppressLint("NotifyDataSetChanged", "ClickableViewAccessibility")
@@ -138,6 +179,7 @@ class FullBottomSheet
         get() = activity.getPlayer()
     var minimize: (() -> Unit)? = null
 
+    private val viewModel by activity.viewModels<MyViewModel>()
     private var wrappedContext: Context? = null
     private var currentJob: CoroutineScope? = null
     private var tagReadJob: Job? = null
@@ -207,6 +249,26 @@ class FullBottomSheet
                 AudioFormatDetector.detectAudioFormat(currentFormat) else null
         )
     }
+    var visibilityDueToLyrics: Int = VISIBLE
+        set(value) {
+            if (field != value) {
+                field = value
+                if (visibilityDueToBottomSheet == VISIBLE) {
+                    visibility = value
+                }
+            }
+        }
+    var visibilityDueToBottomSheet: Int = GONE
+        set(value) {
+            if (field != value) {
+                field = value
+                if (value == VISIBLE) {
+                    visibility = visibilityDueToLyrics
+                } else {
+                    visibility = value
+                }
+            }
+        }
     private val bottomSheetFullCover: TransformableImageView
     private val bottomSheetFullTitle: TextView
     private val bottomSheetFullSubtitle: TextView
@@ -227,14 +289,11 @@ class FullBottomSheet
     private val bottomSheetFullSeekBar: SeekBar
     private val bottomSheetFullSlider: Slider
     private val bottomSheetFullCoverFrame: MaterialCardView
-    val bottomSheetFullLyricView: LyricsView
+    val bottomSheetFullLyricView: LyricsView by lazy { (parent as ViewGroup).findViewById(R.id.lyric_frame)!! }
     private val progressDrawable: SquigglyProgress
-    private var fullPlayerFinalColor: Int = -1
+    private var pqs: PlaylistQueueSheet? = null
+    /** Last applied primary color, used to tint the visualizer bars. */
     private var colorPrimaryFinalColor: Int = -1
-    private var colorSecondaryContainerFinalColor: Int = -1
-    private var colorOnSecondaryContainerFinalColor: Int = -1
-    private var colorContrastFaintedFinalColor: Int = -1
-    private var lastDisposable: Disposable? = null
     private val albumInfoCard: MaterialCardView
     private val peekCover: ImageView
     private val albumBlurBg: ImageView
@@ -293,11 +352,8 @@ class FullBottomSheet
         bottomSheetTimerButton = findViewById(R.id.timer)
         bottomSheetPlaybackSpeedButton = findViewById(R.id.playback_speed)
         bottomSheetFavoriteButton = findViewById(R.id.favor)
-        if (!Flags.FAVORITE_SONGS)
-            bottomSheetFavoriteButton.visibility = GONE
         bottomSheetPlaylistButton = findViewById(R.id.playlist)
         bottomSheetLyricButton = findViewById(R.id.lyrics)
-        bottomSheetFullLyricView = findViewById(R.id.lyric_frame)
         bottomSheetFullQualityDetails = findViewById(R.id.quality_details)
 
         // Initialize spring animations
@@ -356,45 +412,10 @@ class FullBottomSheet
             }
         }
 
-        fullPlayerFinalColor = MaterialColors.getColor(
-            this,
-            com.google.android.material.R.attr.colorSurface
-        )
         colorPrimaryFinalColor = MaterialColors.getColor(
             this,
             androidx.appcompat.R.attr.colorPrimary
         )
-        colorOnSecondaryContainerFinalColor = MaterialColors.getColor(
-            this,
-            com.google.android.material.R.attr.colorOnSecondaryContainer
-        )
-        colorSecondaryContainerFinalColor = MaterialColors.getColor(
-            this,
-            com.google.android.material.R.attr.colorSecondaryContainer
-        )
-        ViewCompat.setOnApplyWindowInsetsListener(bottomSheetFullLyricView) { v, insets ->
-            val myInsets = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars()
-                        or WindowInsetsCompat.Type.displayCutout()
-            )
-            v.updateMargin {
-                left = -myInsets.left
-                top = -myInsets.top
-                right = -myInsets.right
-                bottom = -myInsets.bottom
-            }
-            v.setPadding(myInsets.left, myInsets.top, myInsets.right, myInsets.bottom)
-            return@setOnApplyWindowInsetsListener WindowInsetsCompat.Builder(insets)
-                .setInsets(
-                    WindowInsetsCompat.Type.systemBars()
-                            or WindowInsetsCompat.Type.displayCutout(), Insets.NONE
-                )
-                .setInsetsIgnoringVisibility(
-                    WindowInsetsCompat.Type.systemBars()
-                            or WindowInsetsCompat.Type.displayCutout(), Insets.NONE
-                )
-                .build()
-        }
         ViewCompat.setOnApplyWindowInsetsListener(lyricsBlurBg) { v, insets ->
             val myInsets = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars()
@@ -462,12 +483,6 @@ class FullBottomSheet
             it.strokeWidth = seekBarProgressStrokeWidth
             it.transitionEnabled = true
             it.animate = false
-            it.setTint(
-                MaterialColors.getColor(
-                    bottomSheetFullSeekBar,
-                    androidx.appcompat.R.attr.colorPrimary,
-                )
-            )
         }
 
         // Tap album art → flip to show tag info on back
@@ -609,21 +624,96 @@ class FullBottomSheet
         }
 
         bottomSheetTimerButton.setOnClickListener {
-            // TODO(ASAP): expose wait until song end in ui
             ViewCompat.performHapticFeedback(it, HapticFeedbackConstantsCompat.CONTEXT_CLICK)
-            val picker =
-                MaterialTimePicker
-                    .Builder()
-                    .setHour((instance?.getTimer()?.first ?: 0) / 3600 / 1000)
-                    .setMinute(((instance?.getTimer()?.first ?: 0) % (3600 * 1000)) / (60 * 1000))
-                    .setTimeFormat(TimeFormat.CLOCK_24H)
-                    .setInputMode(MaterialTimePicker.INPUT_MODE_KEYBOARD)
-                    .build()
-            picker.addOnPositiveButtonClickListener {
-                val destinationTime: Int = picker.hour * 1000 * 3600 + picker.minute * 1000 * 60
-                instance?.setTimer(destinationTime, false)
+            val t = instance?.getTimer()
+            val currentText = if (t?.first != null) context.getString(R.string.timer_expiry,
+                DateFormat.getTimeFormat(context).format(System.currentTimeMillis() + t.first!!)
+            ) else if (t?.second == true) context.getString(R.string.timer_expiry_end_of_this_song)
+            else null
+            if (currentText != null) {
+                val dialog = MaterialAlertDialogBuilder(wrappedContext ?: context)
+                    .setTitle(R.string.timer)
+                    .setView(R.layout.dialog_sleep_timer_active)
+                    .setNeutralButton(R.string.unset)  { _, _ ->
+                        instance?.setTimer(0, false)
+                    }
+                    .setPositiveButton(android.R.string.ok) { _, _ -> }
+                    .show()
+                dialog.findViewById<TextView>(R.id.textView)!!.text = currentText
+                dialog.findViewById<CheckBox>(R.id.checkBox)!!.let {
+                    if (t!!.first == null) {
+                        it.visibility = GONE
+                    } else {
+                        it.isChecked = t.second
+                        it.setOnCheckedChangeListener { _, value ->
+                            val newTime = instance?.getTimer()
+                            instance?.setTimer(newTime?.first ?: 0, value)
+                        }
+                    }
+                }
+            } else {
+                val dialog = MaterialAlertDialogBuilder(wrappedContext ?: context)
+                    .setTitle(R.string.timer)
+                    .setView(R.layout.dialog_sleep_timer)
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> }
+                    .show()
+                val lv = dialog.findViewById<ListView>(R.id.listView)!!
+                val checkbox = dialog.findViewById<CheckBox>(R.id.checkBox)!!
+                checkbox.isChecked = prefs.getBooleanStrict("lastTimerEos", false)
+                val minutes = listOf(0, 1, 3, 5, 10, 15, 20, 30, 45, 60, 90)
+                val items = minutes.map {
+                    if (it > 0)
+                        context.resources.getQuantityString(
+                            R.plurals.minutes, it,
+                            it
+                        )
+                    else
+                        context.resources.getString(R.string.timer_end_of_this_song)
+                } + context.resources.getString(R.string.other)
+                lv.adapter = ArrayAdapter(
+                    context, android.R.layout.simple_list_item_1,
+                    items
+                )
+                lv.onItemClickListener = AdapterView.OnItemClickListener { _, _, position, _ ->
+                    dialog.dismiss()
+                    if (position == minutes.size) {
+                        lateinit var et: EditText
+                        lateinit var cb: CheckBox
+                        // TODO find out why wrapped context does not work
+                        val dialog2 = MaterialAlertDialogBuilder(context)
+                            .setTitle(R.string.timer)
+                            .setView(R.layout.dialog_sleep_timer_custom)
+                            .setPositiveButton(android.R.string.ok) { _, _ ->
+                                try {
+                                    instance?.setTimer((NumberFormat.getInstance().parse(
+                                        et.editableText.toString())!!.toFloat() * 60f *
+                                            1000f).toInt(), cb.isChecked)
+                                } catch (_: ParseException) {
+                                    // race condition with button enable
+                                }
+                            }
+                            .setNegativeButton(android.R.string.cancel) { _, _ -> }
+                            .show()
+                        val b = dialog2.getButton(DialogInterface.BUTTON_POSITIVE)
+                        b.isEnabled = false
+                        et = dialog2.findViewById(R.id.editText)!!
+                        et.addTextChangedListener {
+                            b.isEnabled = try {
+                                NumberFormat.getInstance().parse(it.toString())!!.toFloat()
+                                true
+                            } catch (_: ParseException) {
+                                false
+                            }
+                        }
+                        cb = dialog2.findViewById(R.id.checkBox)!!
+                        cb.isChecked = checkbox.isChecked
+                    } else {
+                        val duration = minutes[position] * 60 * 1000
+                        val eos = duration == 0 || checkbox.isChecked
+                        instance?.setTimer(duration, eos)
+                    }
+                }
             }
-            picker.show(activity.supportFragmentManager, "timer")
         }
 
         bottomSheetLoopButton.setOnClickListener {
@@ -659,7 +749,7 @@ class FullBottomSheet
         bottomSheetPlaylistButton.setOnClickListener {
             ViewCompat.performHapticFeedback(it, HapticFeedbackConstantsCompat.CONTEXT_CLICK)
             if (instance != null)
-                PlaylistQueueSheet(wrappedContext ?: context, activity).show()
+                pqs = PlaylistQueueSheet(wrappedContext ?: context, activity).also { it.show() }
         }
         bottomSheetFullControllerButton.setOnTouchListener { _, event ->
             when (event.action) {
@@ -754,7 +844,29 @@ class FullBottomSheet
             ViewCompat.performHapticFeedback(it, HapticFeedbackConstantsCompat.CONTEXT_CLICK)
         }
 
-        removeColorScheme()
+        val colorSecondaryContainer =
+            MaterialColors.getColor(
+                context,
+                com.google.android.material.R.attr.colorSecondaryContainer,
+                -1
+            )
+        val colorSurface = MaterialColors.getColor(
+            context,
+            com.google.android.material.R.attr.colorSurface,
+            -1
+        )
+        val backgroundProcessedColor = ColorUtils.getColor(
+            colorSurface,
+            ColorUtils.ColorType.COLOR_BACKGROUND_ELEVATED,
+            context
+        )
+        val colorContrastFainted = ColorUtils.getColor(
+            colorSecondaryContainer,
+            ColorUtils.ColorType.COLOR_CONTRAST_FAINTED,
+            context
+        )
+        setBackgroundColor(backgroundProcessedColor)
+        bottomSheetFullSlider.trackInactiveTintList = ColorStateList.valueOf(colorContrastFainted)
 
         activity.controllerViewModel.addRecreationalPlayerListener(activity.lifecycle, this) {
             firstTime = true
@@ -770,10 +882,54 @@ class FullBottomSheet
             firstTime = false
             if (visualizerEnabled) enableVisualizer()
         }
-        bottomSheetFullCover.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            if (oldRight - oldLeft != right - left || oldBottom - oldTop != bottom - top) {
-                loadCoverForImageView()
-            }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        val colorPrimary =
+            MaterialColors.getColor(
+                context,
+                androidx.appcompat.R.attr.colorPrimary,
+                -1
+            )
+        val colorSurface = MaterialColors.getColor(
+            context,
+            com.google.android.material.R.attr.colorSurface,
+            -1
+        )
+        val backgroundProcessedColor = ColorUtils.getColor(
+            colorSurface,
+            ColorUtils.ColorType.COLOR_BACKGROUND_ELEVATED,
+            context
+        )
+        bottomSheetFullLyricView.updateTextColor(
+            androidx.core.graphics.ColorUtils.compositeColors(
+                androidx.core.graphics.ColorUtils.setAlphaComponent(colorPrimary, 77),
+                backgroundProcessedColor
+            ),
+            colorPrimary,
+            androidx.core.graphics.ColorUtils.compositeColors(
+                androidx.core.graphics.ColorUtils.setAlphaComponent(colorPrimary, 200),
+                backgroundProcessedColor
+            ),
+        )
+        bottomSheetFullSeekBar.progressTintList = ColorStateList.valueOf(colorPrimary)
+    }
+
+    override fun onSaveInstanceState(): Parcelable {
+        return Bundle().apply {
+            putParcelable("Super", super.onSaveInstanceState())
+            putBoolean("Lyrics", bottomSheetFullLyricView.isVisible)
+        }
+    }
+
+    override fun onRestoreInstanceState(state: Parcelable?) {
+        state as Bundle?
+        if (state != null) {
+            bottomSheetFullLyricView.isVisible = state.getBoolean("Lyrics")
+            super.onRestoreInstanceState(BundleCompat.getParcelable(state, "Super", AbsSavedState::class.java))
+        } else {
+            super.onRestoreInstanceState(null)
         }
     }
 
@@ -1024,6 +1180,7 @@ class FullBottomSheet
     }
 
     fun onStop() {
+        pqs?.dismiss()
         runnableRunning = false
         uiStarted = false
         // Nobody can see the bars: don't run the FFT on the audio thread (e.g. screen off).
@@ -1071,6 +1228,12 @@ class FullBottomSheet
         currentJob = job
         val mediaItem = instance?.currentMediaItem
         job.launch {
+            if (viewModel.lastBitmapUri?.equals(mediaItem?.mediaMetadata?.artworkUri) == true) {
+                wrappedContext = makeWrappedContext(context,
+                    viewModel.lastDynamicColorsOptions!!)
+                applyColorScheme(false)
+                return@launch
+            }
             currentDisposable = context.imageLoader.enqueue(
                 ImageRequest.Builder(context).apply {
                     data(mediaItem?.mediaMetadata?.artworkUri)
@@ -1090,25 +1253,12 @@ class FullBottomSheet
                                 return@launch
                             }
                             val options = DynamicColorsOptions.Builder()
-                                .setContentBasedSource(bitmap)
-                                .build() // <-- this is computationally expensive!
+                                    .setContentBasedSource(bitmap)
+                                    .build() // <-- this is computationally expensive!
+                            viewModel.lastBitmapUri = mediaItem?.mediaMetadata?.artworkUri
+                            viewModel.lastDynamicColorsOptions = options
 
-                            wrappedContext = DynamicColors.wrapContextIfAvailable(
-                                context,
-                                options
-                            ).apply {
-                                // TODO does https://stackoverflow.com/a/58004553 describe this or another bug? will google ever fix anything?
-                                resources.configuration.uiMode =
-                                    context.resources.configuration.uiMode
-                            }.let { themeContext ->
-                                if (prefs.getBoolean("pureDark", false) &&
-                                    (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                                    Configuration.UI_MODE_NIGHT_YES
-                                ) {
-                                    ContextThemeWrapper(themeContext, R.style.ThemeOverlay_PureDark)
-                                } else themeContext
-                            }
-
+                            wrappedContext = makeWrappedContext(context, options)
                             applyColorScheme()
                         }
                     }, onError = {
@@ -1120,6 +1270,23 @@ class FullBottomSheet
             )
         }
     }
+
+    private fun makeWrappedContext(context: Context, options: DynamicColorsOptions) =
+        DynamicColors.wrapContextIfAvailable(
+            context,
+            options
+        ).apply {
+            // TODO does https://stackoverflow.com/a/58004553 describe this or another bug? will google ever fix anything?
+            resources.configuration.uiMode =
+                context.resources.configuration.uiMode
+        }.let { themeContext ->
+            if (prefs.getBoolean("pureDark", false) &&
+                (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            ) {
+                ContextThemeWrapper(themeContext, R.style.ThemeOverlay_PureDark)
+            } else themeContext
+        }
 
     private fun updateQualityIndicators(info: AudioFormatInfo?) {
         val oldInfo =
@@ -1202,7 +1369,7 @@ class FullBottomSheet
         }
     }
 
-    private suspend fun applyColorScheme() {
+    private suspend fun applyColorScheme(animate: Boolean = true) {
         val ctx = wrappedContext ?: context
 
         val colorSurface = MaterialColors.getColor(
@@ -1275,114 +1442,257 @@ class FullBottomSheet
             ctx
         )
 
-        val surfaceTransition = ValueAnimator.ofArgb(
-            fullPlayerFinalColor,
+        val lyricsTextColor = androidx.core.graphics.ColorUtils.compositeColors(
+            androidx.core.graphics.ColorUtils.setAlphaComponent(colorPrimary, 77),
             backgroundProcessedColor
         )
 
-        val primaryTransition = ValueAnimator.ofArgb(
-            colorPrimaryFinalColor,
-            colorPrimary
+        val lyricsHighlightTlColor = androidx.core.graphics.ColorUtils.compositeColors(
+            androidx.core.graphics.ColorUtils.setAlphaComponent(colorPrimary, 200),
+            backgroundProcessedColor
         )
 
-        val secondaryContainerTransition = ValueAnimator.ofArgb(
-            colorSecondaryContainerFinalColor,
-            colorSecondaryContainer
-        )
+        if (animate) {
 
-        val onSecondaryContainerTransition = ValueAnimator.ofArgb(
-            colorOnSecondaryContainerFinalColor,
-            colorOnSecondaryContainer
-        )
+            val surfaceTransition = ValueAnimator.ofArgb(
+                (background as ColorDrawable).color,
+                backgroundProcessedColor
+            )
 
-        val colorContrastFaintedTransition = ValueAnimator.ofArgb(
-            colorContrastFaintedFinalColor,
-            colorContrastFainted
-        )
+            val primaryTransition = ValueAnimator.ofArgb(
+                bottomSheetFullTitle.textColors.defaultColor,
+                colorPrimary
+            )
 
-        surfaceTransition.apply {
-            addUpdateListener { animation ->
-                val color = animation.animatedValue as Int
-                setBackgroundColor(color)
-                // Lyrics get semi-transparent background so blur art shows through
-                bottomSheetFullLyricView.setBackgroundColor(
-                    androidx.core.graphics.ColorUtils.setAlphaComponent(color, 204)
+            val secondaryContainerTransition = ValueAnimator.ofArgb(
+                bottomSheetFullControllerButton.backgroundTintList!!.defaultColor,
+                colorSecondaryContainer
+            )
+
+            val onSecondaryContainerTransition = ValueAnimator.ofArgb(
+                bottomSheetFullControllerButton.iconTint.defaultColor,
+                colorOnSecondaryContainer
+            )
+
+            val colorContrastFaintedTransition = ValueAnimator.ofArgb(
+                bottomSheetFullSlider.trackInactiveTintList.defaultColor,
+                colorContrastFainted
+            )
+
+            val colorOnSurfaceTransition = ValueAnimator.ofArgb(
+                bottomSheetLyricButton.iconTint.defaultColor,
+                colorOnSurface
+            )
+
+            val lyricTextColorTransition = ValueAnimator.ofArgb(
+                bottomSheetFullLyricView.defaultTextColor,
+                lyricsTextColor
+            )
+
+            val lyricHighlightTlColorTransition = ValueAnimator.ofArgb(
+                bottomSheetFullLyricView.highlightTlTextColor,
+                lyricsHighlightTlColor
+            )
+
+            val loopTransition = ValueAnimator.ofArgb(
+                bottomSheetLoopButton.iconTint.getColorForState(
+                    bottomSheetLoopButton.drawableState, Color.RED
+                ),
+                selectorBackground.getColorForState(
+                    bottomSheetLoopButton.drawableState, Color.RED
                 )
-                // Tint the lyrics blur background with the content-based color
-                lyricsBlurBg.setColorFilter(
-                    androidx.core.graphics.ColorUtils.setAlphaComponent(color, 120),
-                    android.graphics.PorterDuff.Mode.SRC_ATOP
+            )
+
+            val shuffleTransition = ValueAnimator.ofArgb(
+                bottomSheetShuffleButton.iconTint.getColorForState(
+                    bottomSheetShuffleButton.drawableState, Color.RED
+                ),
+                selectorBackground.getColorForState(
+                    bottomSheetShuffleButton.drawableState, Color.RED
                 )
+            )
+
+            val favoriteTransition = ValueAnimator.ofArgb(
+                bottomSheetFavoriteButton.iconTint.getColorForState(
+                    bottomSheetFavoriteButton.drawableState, Color.RED
+                ),
+                selectorFavBackground.getColorForState(
+                    bottomSheetFavoriteButton.drawableState, Color.RED
+                )
+            )
+
+            surfaceTransition.apply {
+                addUpdateListener { animation ->
+                    val color = animation.animatedValue as Int
+                    setBackgroundColor(color)
+                    applyLyricsBackground(color)
+                }
+                duration = BACKGROUND_COLOR_TRANSITION_SEC
             }
-            duration = BACKGROUND_COLOR_TRANSITION_SEC
-        }
 
-        primaryTransition.apply {
-            addUpdateListener { animation ->
-                val progressColor = animation.animatedValue as Int
-                bottomSheetFullSlider.thumbTintList =
-                    ColorStateList.valueOf(progressColor)
-                bottomSheetFullSlider.trackActiveTintList =
-                    ColorStateList.valueOf(progressColor)
-                bottomSheetFullSeekBar.progressTintList =
-                    ColorStateList.valueOf(progressColor)
-                bottomSheetFullSeekBar.thumbTintList =
-                    ColorStateList.valueOf(progressColor)
-                visualizerStrip.setBarColor(progressColor)
-                visualizerAmbient.setBarColor(progressColor)
+            primaryTransition.apply {
+                addUpdateListener { animation ->
+                    val progressColor = animation.animatedValue as Int
+                    bottomSheetFullSlider.thumbTintList =
+                        ColorStateList.valueOf(progressColor)
+                    bottomSheetFullSlider.trackActiveTintList =
+                        ColorStateList.valueOf(progressColor)
+                    bottomSheetFullSeekBar.progressTintList =
+                        ColorStateList.valueOf(progressColor)
+                    bottomSheetFullSeekBar.thumbTintList =
+                        ColorStateList.valueOf(progressColor)
+                    bottomSheetFullLyricView.updateHighlightColor(progressColor)
+                    visualizerStrip.setBarColor(progressColor)
+                    visualizerAmbient.setBarColor(progressColor)
+                }
+                duration = BACKGROUND_COLOR_TRANSITION_SEC
             }
-            duration = BACKGROUND_COLOR_TRANSITION_SEC
-        }
 
-        secondaryContainerTransition.apply {
-            addUpdateListener { animation ->
-                val progressColor = animation.animatedValue as Int
-                bottomSheetFullControllerButton.backgroundTintList =
-                    ColorStateList.valueOf(progressColor)
+            secondaryContainerTransition.apply {
+                addUpdateListener { animation ->
+                    val progressColor = animation.animatedValue as Int
+                    bottomSheetFullControllerButton.backgroundTintList =
+                        ColorStateList.valueOf(progressColor)
+                }
+                duration = BACKGROUND_COLOR_TRANSITION_SEC
             }
-            duration = BACKGROUND_COLOR_TRANSITION_SEC
-        }
 
-        onSecondaryContainerTransition.apply {
-            addUpdateListener { animation ->
-                val progressColor = animation.animatedValue as Int
-                bottomSheetFullControllerButton.iconTint =
-                    ColorStateList.valueOf(progressColor)
+            onSecondaryContainerTransition.apply {
+                addUpdateListener { animation ->
+                    val progressColor = animation.animatedValue as Int
+                    bottomSheetFullControllerButton.iconTint =
+                        ColorStateList.valueOf(progressColor)
+                }
+                duration = BACKGROUND_COLOR_TRANSITION_SEC
             }
-            duration = BACKGROUND_COLOR_TRANSITION_SEC
-        }
 
-        colorContrastFaintedTransition.apply {
-            addUpdateListener { animation ->
-                val progressColor = animation.animatedValue as Int
-                bottomSheetFullSlider.trackInactiveTintList =
-                    ColorStateList.valueOf(progressColor)
+            colorContrastFaintedTransition.apply {
+                addUpdateListener { animation ->
+                    val progressColor = animation.animatedValue as Int
+                    bottomSheetFullSlider.trackInactiveTintList =
+                        ColorStateList.valueOf(progressColor)
+                }
+                duration = BACKGROUND_COLOR_TRANSITION_SEC
+            }
+
+            colorOnSurfaceTransition.apply {
+                addUpdateListener { animation ->
+                    val progressColor = animation.animatedValue as Int
+                    bottomSheetTimerButton.iconTint =
+                        ColorStateList.valueOf(progressColor)
+                    bottomSheetPlaybackSpeedButton.iconTint =
+                        ColorStateList.valueOf(progressColor)
+                    bottomSheetPlaylistButton.iconTint =
+                        ColorStateList.valueOf(progressColor)
+                    bottomSheetLyricButton.iconTint =
+                        ColorStateList.valueOf(progressColor)
+                    bottomSheetFullNextButton.iconTint =
+                        ColorStateList.valueOf(progressColor)
+                    bottomSheetFullPreviousButton.iconTint =
+                        ColorStateList.valueOf(progressColor)
+                    bottomSheetFullSlideUpButton.iconTint =
+                        ColorStateList.valueOf(progressColor)
+                }
+                duration = BACKGROUND_COLOR_TRANSITION_SEC
+            }
+
+            lyricTextColorTransition.apply {
+                addUpdateListener { animation ->
+                    val progressColor = animation.animatedValue as Int
+                    bottomSheetFullLyricView.updateTextColor(progressColor)
+                }
+                duration = BACKGROUND_COLOR_TRANSITION_SEC
+            }
+
+            lyricHighlightTlColorTransition.apply {
+                addUpdateListener { animation ->
+                    val progressColor = animation.animatedValue as Int
+                    bottomSheetFullLyricView.updateHighlightTlColor(progressColor)
+                }
+                duration = BACKGROUND_COLOR_TRANSITION_SEC
+            }
+
+            loopTransition.apply {
+                addUpdateListener { animation ->
+                    val progressColor = animation.animatedValue as Int
+                    bottomSheetLoopButton.iconTint = ColorStateList.valueOf(progressColor)
+                }
+                duration = BACKGROUND_COLOR_TRANSITION_SEC
+            }
+
+            shuffleTransition.apply {
+                addUpdateListener { animation ->
+                    val progressColor = animation.animatedValue as Int
+                    bottomSheetShuffleButton.iconTint = ColorStateList.valueOf(progressColor)
+                }
+                duration = BACKGROUND_COLOR_TRANSITION_SEC
+            }
+
+            favoriteTransition.apply {
+                addUpdateListener { animation ->
+                    val progressColor = animation.animatedValue as Int
+                    bottomSheetFavoriteButton.iconTint = ColorStateList.valueOf(progressColor)
+                }
+                duration = BACKGROUND_COLOR_TRANSITION_SEC
+            }
+
+            withContext(Dispatchers.Main) {
+                surfaceTransition.start()
+                primaryTransition.start()
+                secondaryContainerTransition.start()
+                onSecondaryContainerTransition.start()
+                colorContrastFaintedTransition.start()
+                colorOnSurfaceTransition.start()
+                lyricTextColorTransition.start()
+                lyricHighlightTlColorTransition.start()
+                loopTransition.start()
+                shuffleTransition.start()
+                favoriteTransition.start()
+
+                // Note: Animator.addListener isn't thread-safe on all Android versions, ensure we
+                // stay on the main thread to avoid crashes.
+                surfaceTransition.awaitEnd()
+                primaryTransition.awaitEnd()
+                secondaryContainerTransition.awaitEnd()
+                onSecondaryContainerTransition.awaitEnd()
+                colorContrastFaintedTransition.awaitEnd()
+                colorOnSurfaceTransition.awaitEnd()
+                lyricTextColorTransition.awaitEnd()
+                lyricHighlightTlColorTransition.awaitEnd()
+                loopTransition.awaitEnd()
+                shuffleTransition.awaitEnd()
+                favoriteTransition.awaitEnd()
             }
         }
-
-        withContext(Dispatchers.Main) {
-            surfaceTransition.start()
-            primaryTransition.start()
-            secondaryContainerTransition.start()
-            onSecondaryContainerTransition.start()
-            colorContrastFaintedTransition.start()
-        }
-
-        delay(FOREGROUND_COLOR_TRANSITION_SEC)
-        fullPlayerFinalColor = backgroundProcessedColor
-        colorPrimaryFinalColor = colorPrimary
-        colorSecondaryContainerFinalColor = colorSecondaryContainer
-        colorOnSecondaryContainerFinalColor = colorOnSecondaryContainer
-        colorContrastFaintedFinalColor = colorContrastFainted
 
         currentJob = null
-        withContext(Dispatchers.Main) {
+        postOnAnimation {
+            setBackgroundColor(backgroundProcessedColor)
+            applyLyricsBackground(backgroundProcessedColor)
+            colorPrimaryFinalColor = colorPrimary
+            visualizerStrip.setBarColor(colorPrimary)
+            visualizerAmbient.setBarColor(colorPrimary)
             bottomSheetFullTitle.setTextColor(
                 colorPrimary
             )
             bottomSheetFullSubtitle.setTextColor(
                 colorSecondary
             )
+            bottomSheetFullControllerButton.backgroundTintList =
+                ColorStateList.valueOf(colorSecondaryContainer)
+            bottomSheetFullControllerButton.iconTint =
+                ColorStateList.valueOf(colorOnSecondaryContainer)
+
+            bottomSheetFullSlider.thumbTintList =
+                ColorStateList.valueOf(colorPrimary)
+            bottomSheetFullSlider.trackActiveTintList =
+                ColorStateList.valueOf(colorPrimary)
+            bottomSheetFullSeekBar.progressTintList =
+                ColorStateList.valueOf(colorPrimary)
+            bottomSheetFullSeekBar.thumbTintList =
+                ColorStateList.valueOf(colorPrimary)
+            bottomSheetFullSlider.trackInactiveTintList =
+                ColorStateList.valueOf(colorContrastFainted)
             TextViewCompat.setCompoundDrawableTintList(
                 bottomSheetFullQualityDetails,
                 ColorStateList.valueOf(colorOnSurfaceVariant)
@@ -1391,15 +1701,9 @@ class FullBottomSheet
                 colorOnSurfaceVariant
             )
             bottomSheetFullLyricView.updateTextColor(
-                androidx.core.graphics.ColorUtils.compositeColors(
-                    androidx.core.graphics.ColorUtils.setAlphaComponent(colorPrimary, 77),
-                    fullPlayerFinalColor
-                ),
+                lyricsTextColor,
                 colorPrimary,
-                androidx.core.graphics.ColorUtils.compositeColors(
-                    androidx.core.graphics.ColorUtils.setAlphaComponent(colorPrimary, 200),
-                    fullPlayerFinalColor
-                ),
+                lyricsHighlightTlColor,
             )
 
             bottomSheetTimerButton.iconTint =
@@ -1433,6 +1737,29 @@ class FullBottomSheet
         }
     }
 
+    /** Lyrics get a semi-transparent background (blurred art shows through) tinted to match. */
+    private fun applyLyricsBackground(color: Int) {
+        bottomSheetFullLyricView.setBackgroundColor(
+            androidx.core.graphics.ColorUtils.setAlphaComponent(color, 204)
+        )
+        lyricsBlurBg.setColorFilter(
+            androidx.core.graphics.ColorUtils.setAlphaComponent(color, 120),
+            android.graphics.PorterDuff.Mode.SRC_ATOP
+        )
+    }
+
+    private suspend fun ValueAnimator.awaitEnd() {
+        if (!isStarted)
+            return
+        val waiter = CompletableDeferred<Unit>()
+        doOnEnd {
+            waiter.complete(Unit)
+        }
+        if (!isStarted)
+            return
+        waiter.await()
+    }
+
     @SuppressLint("NotifyDataSetChanged")
     override fun onMediaItemTransition(
         mediaItem: MediaItem?,
@@ -1440,9 +1767,18 @@ class FullBottomSheet
     ) {
         if (instance?.mediaItemCount != 0) {
             resetCardFlip()
-            lastDisposable?.dispose()
-            lastDisposable = null
-            loadCoverForImageView()
+            loadBlurForBackgrounds()
+            val bounceIn = !skipViaSwipe // a swipe already animated the art in
+            skipViaSwipe = false
+            bottomSheetFullCover.dispose()
+            bottomSheetFullCover.loadNoPlaceholder(mediaItem?.mediaMetadata?.artworkUri) {
+                scale(Scale.FILL)
+                error(R.drawable.ic_default_cover)
+                if (bounceIn) listener(
+                    onSuccess = { _, _ -> bounceInCover() },
+                    onError = { _, _ -> bounceInCover() },
+                )
+            }
             if (DynamicColors.isDynamicColorAvailable() &&
                 prefs.getBooleanStrict("content_based_color", true)
             ) {
@@ -1458,8 +1794,7 @@ class FullBottomSheet
             )
             updateDuration()
         } else {
-            lastDisposable?.dispose()
-            lastDisposable = null
+            bottomSheetFullCover.dispose()
         }
     }
 
@@ -1469,8 +1804,8 @@ class FullBottomSheet
             bottomSheetFavoriteButton.removeOnCheckedChangeListener(this)
             bottomSheetFavoriteButton.isChecked =
                 (mediaMetadata.userRating as? HeartRating)?.isHeart == true
-            bottomSheetFavoriteButton.addOnCheckedChangeListener(this)
         }
+        bottomSheetFavoriteButton.addOnCheckedChangeListener(this) // see onCheckedChanged
     }
 
     private fun updateDuration() {
@@ -1539,58 +1874,14 @@ class FullBottomSheet
         lyricsBlurBg.fadOutAnimation(LYRIC_FADE_TRANSITION_SEC)
     }
 
-    private fun loadCoverForImageView() {
-        if (lastDisposable != null) {
-            lastDisposable?.dispose()
-            lastDisposable = null
-            Log.e(TAG, "raced while loading cover in onMediaItemTransition?")
-        }
-        val mediaItem = instance?.currentMediaItem
-        Log.d(TAG, "load cover for " + mediaItem?.mediaMetadata?.title + " considered")
-        loadBlurForBackgrounds()
-        if (bottomSheetFullCover.width != 0 && bottomSheetFullCover.height != 0) {
-            Log.d(
-                TAG,
-                "load cover for " + mediaItem?.mediaMetadata?.title + " at " + bottomSheetFullCover.width + " " + bottomSheetFullCover.height
-            )
-            lastDisposable = context.imageLoader.enqueue(
-                ImageRequest.Builder(context).apply {
-                    data(mediaItem?.mediaMetadata?.artworkUri)
-                    size(bottomSheetFullCover.width, bottomSheetFullCover.height)
-                    scale(Scale.FILL)
-                    target(onSuccess = {
-                        bottomSheetFullCover.setImageDrawable(it.asDrawable(context.resources))
-                        if (skipViaSwipe) {
-                            // Swipe already handled the visual transition
-                            skipViaSwipe = false
-                        } else {
-                            // Spring bounce-in for non-swipe skips (notification, etc.)
-                            bottomSheetFullCover.scaleX = 0.88f
-                            bottomSheetFullCover.scaleY = 0.88f
-                            bottomSheetFullCover.alpha = 0.4f
-                            bottomSheetFullCover.animate().alpha(1f).setDuration(200).start()
-                            coverScaleXSpring.animateToFinalPosition(1f)
-                            coverScaleYSpring.animateToFinalPosition(1f)
-                        }
-                    }, onError = {
-                        bottomSheetFullCover.setImageDrawable(it?.asDrawable(context.resources))
-                        if (skipViaSwipe) {
-                            skipViaSwipe = false
-                        } else {
-                            // Spring bounce-in for non-swipe skips (notification, etc.)
-                            bottomSheetFullCover.scaleX = 0.88f
-                            bottomSheetFullCover.scaleY = 0.88f
-                            bottomSheetFullCover.alpha = 0.4f
-                            bottomSheetFullCover.animate().alpha(1f).setDuration(200).start()
-                            coverScaleXSpring.animateToFinalPosition(1f)
-                            coverScaleYSpring.animateToFinalPosition(1f)
-                        }
-                    }) // do not react to onStart() which sets placeholder
-                    error(R.drawable.ic_default_cover)
-                    allowHardware(bottomSheetFullCover.isHardwareAccelerated)
-                }.build()
-            )
-        }
+    /** Spring bounce-in for non-swipe skips (notification, lock screen, buttons). */
+    private fun bounceInCover() {
+        bottomSheetFullCover.scaleX = 0.88f
+        bottomSheetFullCover.scaleY = 0.88f
+        bottomSheetFullCover.alpha = 0.4f
+        bottomSheetFullCover.animate().alpha(1f).setDuration(200).start()
+        coverScaleXSpring.animateToFinalPosition(1f)
+        coverScaleYSpring.animateToFinalPosition(1f)
     }
 
     // ── Card flip animation ─────────────────────────────────────────────
@@ -1776,17 +2067,11 @@ class FullBottomSheet
 
     override fun onCheckedChanged(button: MaterialButton?, isChecked: Boolean) {
         instance?.currentMediaItem?.let { song ->
-            val uri = ContentUris.withAppendedId(
-                MediaStore.Audio.Media.getContentUri("external"), song.requireMediaStoreId()
-            )
-            CoroutineScope(Dispatchers.Default).launch {
-                val sender = ItemManipulator.setFavorite(activity, setOf(uri), isChecked)
-                /*if (sender != null)
-                    activity.intentSender.launch(
-                        IntentSenderRequest.Builder(sender).build()
-                    ) TODO(ASAP)*/
-            }
+            val entry = Entry.ofMediaItem(song)
+            if (entry != null)
+                activity.markIsFavoriteStatus(listOf(entry), isChecked)
         }
+        bottomSheetFavoriteButton.removeOnCheckedChangeListener(this) // see onMediaMetadataChanged
     }
 
     override fun onPositionDiscontinuity(
@@ -1928,6 +2213,11 @@ class FullBottomSheet
                 runnableRunning = false
             }
         }
+    }
+
+    class MyViewModel : ViewModel() {
+        var lastBitmapUri: Uri? = null
+        var lastDynamicColorsOptions: DynamicColorsOptions? = null
     }
 
 }

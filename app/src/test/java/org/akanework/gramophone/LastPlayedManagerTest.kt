@@ -12,6 +12,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import androidx.preference.PreferenceManager
+import org.akanework.gramophone.logic.GramophonePlaybackService
+import org.akanework.gramophone.logic.QueueBoard
 import org.akanework.gramophone.logic.utils.CircularShuffleOrder
 import org.akanework.gramophone.logic.utils.LastPlayedManager
 import org.akanework.gramophone.logic.utils.exoplayer.EndedWorkaroundPlayer
@@ -23,6 +26,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 
@@ -40,7 +44,12 @@ class LastPlayedManagerTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         exoPlayer = ExoPlayer.Builder(context).build()
-        player = EndedWorkaroundPlayer(exoPlayer)
+        // Service instance only backs QueueBoard; it is never started (no onCreate()).
+        val service = Robolectric.buildService(GramophonePlaybackService::class.java).get()
+        player = EndedWorkaroundPlayer(
+            context, PreferenceManager.getDefaultSharedPreferences(context), exoPlayer,
+            { null }, QueueBoard(service)
+        )
     }
 
     @After
@@ -69,8 +78,8 @@ class LastPlayedManagerTest {
         var done = false
         var result: MediaItemsWithStartPosition? = null
         CoroutineScope(Dispatchers.Default).launch {
-            lpm.restore { items, _ ->
-                result = items
+            lpm.restore { restored ->
+                result = restored?.items
                 done = true
             }
         }
@@ -80,7 +89,8 @@ class LastPlayedManagerTest {
 
     @Test
     fun saveWritesQueueToSeparateFileAndRestores() {
-        player.setMediaItems(items(50), 7, 1234L)
+        exoPlayer.setMediaItems(items(50), 7, 1234L)
+        shadowOf(Looper.getMainLooper()).idle()
         val lpm = LastPlayedManager(context, player)
         lpm.save()
         waitFor("queue saved") { queue.contains("last_played_grp") && main.contains("has_queue") }
@@ -99,7 +109,8 @@ class LastPlayedManagerTest {
     @Test
     fun legacySingleFileQueueIsRestoredAndMigrated() {
         // Produce a queue, then move it to where older JAMZ versions kept it.
-        player.setMediaItems(items(20), 3, 0L)
+        exoPlayer.setMediaItems(items(20), 3, 0L)
+        shadowOf(Looper.getMainLooper()).idle()
         LastPlayedManager(context, player).save()
         waitFor("queue saved") { queue.contains("last_played_grp") && main.contains("has_queue") }
         val lst = queue.getStringSet("last_played_lst", null)!!.toSet()
@@ -125,9 +136,9 @@ class LastPlayedManagerTest {
 
     @Test
     fun unchangedShuffledQueueIsNotRewrittenOnEverySave() {
-        player.setMediaItems(items(30), 0, 0L)
+        exoPlayer.setMediaItems(items(30), 0, 0L)
         exoPlayer.setShuffleOrder(CircularShuffleOrder(player, 0, 30, 42L))
-        player.shuffleModeEnabled = true
+        exoPlayer.shuffleModeEnabled = true
         shadowOf(Looper.getMainLooper()).idle()
         val lpm = LastPlayedManager(context, player)
         runBlocking { lpm.save()!!.join() }

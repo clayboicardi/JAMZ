@@ -17,11 +17,14 @@
 
 package org.akanework.gramophone.ui.adapters
 
+import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.Animation
 import android.view.animation.AnimationUtils
 import android.widget.TextView
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedCallback
 import androidx.core.view.doOnLayout
 import androidx.fragment.app.Fragment
 import androidx.preference.PreferenceManager
@@ -59,8 +62,13 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class DetailedFolderAdapter(
     private val fragment: Fragment,
-    val isDetailed: Boolean
+    val isDetailed: Boolean,
+    savedInstanceState: Bundle?
 ) : AdapterFragment.BaseInterface<RecyclerView.ViewHolder>() {
+    companion object {
+        private const val TAG = "DetailedFolderAdapter"
+    }
+
     private val mainActivity = fragment.requireActivity() as MainActivity
     override val context
         get() = mainActivity
@@ -86,8 +94,10 @@ class DetailedFolderAdapter(
         Sorter.Type.None
     }
     override val sortTypes = setOf(
-        Sorter.Type.ByFilePathAscending, Sorter.Type.BySizeDescending,
-        Sorter.Type.ByAddDateDescending, Sorter.Type.ByModifiedDateDescending
+        Sorter.Type.ByFilePathAscending, Sorter.Type.ByFilePathDescending,
+        Sorter.Type.BySizeDescending, Sorter.Type.BySizeAscending,
+        Sorter.Type.ByAddDateDescending, Sorter.Type.ByAddDateAscending,
+        Sorter.Type.ByModifiedDateDescending, Sorter.Type.ByModifiedDateAscending
     )
     override val sortType = MutableStateFlow(
         if (prefSortType != Sorter.Type.None && sortTypes.contains(prefSortType))
@@ -95,7 +105,9 @@ class DetailedFolderAdapter(
         else
             Sorter.Type.ByFilePathAscending
     )
-    private var fileNodePath = MutableStateFlow<List<String>?>(null)
+    private var fileNodePath = MutableStateFlow<List<String>?>(savedInstanceState
+        ?.getStringArrayList("Path"))
+    val qTitle = fileNodePath.map { it?.lastOrNull() ?: "/" }
     private val liveData = if (isDetailed) mainActivity.reader.folderStructureFlow
     else mainActivity.reader.shallowFolderFlow
     private val dataFlow = liveData.combineTransform(fileNodePath) { root, path ->
@@ -130,13 +142,31 @@ class DetailedFolderAdapter(
                 it.folderList.size + it.songList.size
             }
 
+            Sorter.Type.BySizeAscending -> item.folderList.values.sortedBy {
+                it.folderList.size + it.songList.size
+            }
+
             Sorter.Type.ByAddDateDescending -> item.folderList.values.sortedByDescending {
+                it.addDate ?: Long.MIN_VALUE
+            }
+
+            Sorter.Type.ByAddDateAscending -> item.folderList.values.sortedBy {
                 it.addDate ?: Long.MIN_VALUE
             }
 
             Sorter.Type.ByModifiedDateDescending -> item.folderList.values.sortedByDescending {
                 it.modifiedDate ?: Long.MIN_VALUE
             }
+
+            Sorter.Type.ByModifiedDateAscending -> item.folderList.values.sortedBy {
+                it.modifiedDate ?: Long.MIN_VALUE
+            }
+
+            Sorter.Type.ByFilePathDescending -> item.folderList.values.sortedWith(
+                SupportComparator.createAlphanumericComparator(inverted = true, cnv = {
+                    it.folderName
+                })
+            )
 
             else -> item.folderList.values.sortedWith(
                 SupportComparator.createAlphanumericComparator(cnv = {
@@ -152,9 +182,11 @@ class DetailedFolderAdapter(
     private val decorAdapter =
         BaseDecorAdapter<DetailedFolderAdapter>(this, R.plurals.folders_plural)
     private val songAdapter: SongAdapter =
-        SongAdapter(fragment, dataFlow.map { it.songList }, folder = true).apply {
+        SongAdapter(fragment, qTitle, dataFlow.map { it.songList }, folder = true).apply {
             onFullyDrawnListener = { reportFullyDrawn() }
             decorAdapter.jumpUpPos = { 0 }
+            decorAdapter.offsetPos = { this@DetailedFolderAdapter.decorAdapter.itemCount +
+                    folderPopAdapter.itemCount + folderAdapter.itemCount }
         }
     override val concatAdapter: ConcatAdapter =
         ConcatAdapter(
@@ -222,6 +254,17 @@ class DetailedFolderAdapter(
         super.onDetachedFromRecyclerView(recyclerView)
         scope!!.cancel()
         scope = null
+    }
+
+    fun onSaveInstanceState(outState: Bundle) {
+        val path = fileNodePath.replayCache.firstOrNull()
+        if (path != null) {
+            outState.putStringArrayList("Path", ArrayList(path))
+        }
+    }
+
+    override fun onTabReselected() {
+        songAdapter.onTabReselected()
     }
 
     fun enter(path: String?) {
@@ -303,6 +346,95 @@ class DetailedFolderAdapter(
             })
             it.startAnimation(animation)
         }
+        fragment.requireActivity().onBackPressedDispatcher.addCallback(
+            fragment.viewLifecycleOwner,
+            object : OnBackPressedCallback(true) {
+
+                private var backProgress = 0f
+                private var committed = false
+
+                override fun handleOnBackStarted(backEvent: BackEventCompat) {
+                    backProgress = 0f
+                    committed = false
+                }
+
+                override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+                    val rv = recyclerView ?: return
+                    val width = rv.width.toFloat()
+                    if (width <= 0f) return
+                    backProgress = backEvent.progress
+
+                    val direction = 1f
+                    rv.translationX = direction * backProgress * width * 0.3f
+                    rv.alpha = 1f - backProgress * 0.3f
+                }
+
+                override fun handleOnBackCancelled() {
+                    recyclerView?.animate()
+                        ?.translationX(0f)
+                        ?.alpha(1f)
+                        ?.setDuration(150)
+                        ?.start()
+                }
+
+                override fun handleOnBackPressed() {
+                    if (committed) return
+                    committed = true
+                    recyclerView.let {
+                        if (it == null) {
+                            doUpdate()
+                            return@let
+                        }
+                        if (!fileNodePath.value.isNullOrEmpty()) {
+                            val width = it.width.toFloat()
+                            val remainingFraction = 1f - backProgress
+                            val duration = (150 * remainingFraction).toLong().coerceAtLeast(50)
+
+                            it.animate()
+                                .translationX(width * 0.3f)
+                                .alpha(0f)
+                                .setDuration(duration)
+                                .withEndAction {
+                                    it.translationX = 0f
+                                    it.alpha = 0f
+
+                                    it.itemAnimator = null
+                                    val i = AtomicInteger(2)
+                                    val next = {
+                                        it.alpha = 1f
+                                        it.itemAnimator = DefaultItemAnimator()
+                                        it.startAnimation(
+                                            AnimationUtils.loadAnimation(
+                                                it.context,
+                                                R.anim.slide_in_left
+                                            )
+                                        )
+                                    }
+                                    songAdapter.onFullyDrawnListener = {
+                                        if (i.decrementAndGet() == 0) next()
+                                    }
+                                    folderAdapter.onFullyDrawnListener = {
+                                        if (i.decrementAndGet() == 0) next()
+                                    }
+                                    val currentPath = fileNodePath.replayCache.firstOrNull() ?: return@withEndAction
+                                    fileNodePath.emitOrDie(currentPath.subList(0, currentPath.size - 1))
+                                }
+                                .start()
+                        } else {
+                            it.animate()
+                                .translationX(0f)
+                                .alpha(1f)
+                                .setDuration(150)
+                                .withEndAction {
+                                    isEnabled = false
+                                    fragment.requireActivity().onBackPressedDispatcher.onBackPressed()
+                                }
+                                .start()
+                        }
+                    }
+                }
+            }
+        )
     }
 
     override fun getPopupText(view: View, position: Int): CharSequence {

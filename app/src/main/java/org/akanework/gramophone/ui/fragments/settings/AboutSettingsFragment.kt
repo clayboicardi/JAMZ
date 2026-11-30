@@ -70,9 +70,8 @@ class AboutSettingsFragment : BasePreferenceFragment() {
             val aboutTextView = rootView.findViewById<TextView>(R.id.about_text)!!
             aboutTextView.text = requireContext()
                 .getString(R.string.opensource_info, "© 2026 Clayboi\nBased on Gramophone by AkaneTan, nift4 and contributors")
-            // does not render correctly on old versions for mysterious reasons
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M)
-                rootView.findViewById<View>(R.id.iconCard)!!.visibility = View.GONE
+        } else if (preference.key == "contributors") {
+            startActivity(ContributorsSettingsActivity::class.java)
         } else if (preference.key == "package_type") {
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle(R.string.settings_package_type)
@@ -86,7 +85,8 @@ class AboutSettingsFragment : BasePreferenceFragment() {
                     """
                         Copyright (C) 2026 Clayboi (JAMZ!!! fork)
                         Copyright (C) 2023-2024 AkaneTan (Gramophone)
-                        Copyright (C) 2023-2025 nift4 (Gramophone)
+                        Copyright (C) 2023-2026 nift4 (Gramophone)
+                        Copyright (C) 2024 The Gramophone authors
 
                         This program is free software: you can redistribute it and/or modify
                         it under the terms of the GNU General Public License as published by

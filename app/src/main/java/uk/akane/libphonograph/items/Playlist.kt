@@ -1,23 +1,43 @@
+/*
+ *     Copyright (C) 2025 The Gramophone authors
+ *
+ *     Gramophone is free software: you can redistribute it and/or modify
+ *     it under the terms of the GNU General Public License as published by
+ *     the Free Software Foundation, either version 3 of the License, or
+ *     (at your option) any later version.
+ *
+ *     Gramophone is distributed in the hope that it will be useful,
+ *     but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *     GNU General Public License for more details.
+ *
+ *     You should have received a copy of the GNU General Public License
+ *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package uk.akane.libphonograph.items
 
 import androidx.media3.common.MediaItem
+import uk.akane.libphonograph.dynamicitem.Favorite
+import uk.akane.libphonograph.manipulator.ItemManipulator
+import uk.akane.libphonograph.manipulator.PlaylistSerializer
 import java.io.File
-import kotlin.math.max
 
 open class Playlist protected constructor(
     override val id: Long?,
     override val title: String?,
     val path: File?,
+    val cover: File?,
     val dateAdded: Long?,
     val dateModified: Long?,
-    val hasGaps: Boolean,
 ) : Item {
     private var _songList: List<MediaItem>? = null
 
     constructor(
-        id: Long?, title: String?, path: File?, dateAdded: Long?, dateModified: Long?,
-        hasGaps: Boolean, songList: List<MediaItem>
-    ) : this(id, title, path, dateAdded, dateModified, hasGaps) {
+        id: Long?, title: String?, path: File?,
+        cover: File?, dateAdded: Long?, dateModified: Long?,
+        songList: List<MediaItem>
+    ) : this(id, title, path, cover, dateAdded, dateModified) {
         _songList = songList
     }
 
@@ -52,21 +72,21 @@ internal data class RawPlaylist(
     val id: Long,
     val title: String?,
     val path: File?,
+    val cover: File?,
     val dateAdded: Long?,
     val dateModified: Long?,
-    val idList: List<Long?>,
-    val pathList: List<File?>?,
+    val entries: List<PlaylistSerializer.Entry>?,
 ) {
-    // idMap may be null if and only if all playlists are empty
-    fun toPlaylist(idMap: Map<Long, MediaItem>?, pathMap: Map<String, MediaItem>?): Playlist {
-        val tmp = arrayOfNulls<MediaItem?>(max(idList.size, pathList?.size ?: 0))
-        for (i in 0..<tmp.size) {
-            // if we have an id and it's not in the map, something's weird. but it's not a crash-worthy offense
-            tmp[i] = pathList?.getOrNull(i)?.let { pathMap!![it.absolutePath] }
-                ?: if (idList.getOrNull(i) != null) idMap!![idList[i]!!] else null
-        }
-        val result = if (tmp.contains(null)) tmp.filterNotNull() else
-            (@Suppress("UNCHECKED_CAST") (tmp as Array<MediaItem>)).toList()
-        return Playlist(id, title, path, dateAdded, dateModified, result.size != tmp.size, result)
+    // pathMap may be null if and only if all playlists are empty
+    fun toPlaylist(pathMap: Map<String, MediaItem>?): Playlist? {
+        // Unsupported format and MediaStore can't read it either (ex: smpl), don't display at all
+        if (entries == null) return null
+        if (title == ItemManipulator.FAVORITES)
+            return Favorite(id, path, dateAdded, dateModified, entries.mapNotNull {
+                it.resolveMediaItem(pathMap)
+            })
+        return Playlist(id, title, path, cover, dateAdded, dateModified, entries.mapNotNull {
+            it.resolveMediaItem(pathMap)
+        })
     }
 }

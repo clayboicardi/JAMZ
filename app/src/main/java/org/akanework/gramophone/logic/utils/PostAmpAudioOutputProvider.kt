@@ -1,3 +1,20 @@
+/*
+ *     Copyright (C) 2025 nift4
+ *
+ *     Gramophone is free software: you can redistribute it and/or modify
+ *     it under the terms of the GNU General Public License as published by
+ *     the Free Software Foundation, either version 3 of the License, or
+ *     (at your option) any later version.
+ *
+ *     Gramophone is distributed in the hope that it will be useful,
+ *     but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *     GNU General Public License for more details.
+ *
+ *     You should have received a copy of the GNU General Public License
+ *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package org.akanework.gramophone.logic.utils
 
 import android.annotation.SuppressLint
@@ -7,13 +24,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.media.AudioTrack
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.media3.common.C
@@ -21,25 +36,53 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioManagerCompat
 import androidx.media3.common.util.Log
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import androidx.media3.exoplayer.audio.AudioOutput
+import androidx.media3.exoplayer.audio.AudioOutputProvider
+import androidx.media3.exoplayer.audio.ForwardingAudioOutput
+import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
+import org.akanework.gramophone.logic.getSystemProperty
 import org.akanework.gramophone.logic.utils.AudioFormatDetector.audioDeviceTypeToString
 import org.akanework.gramophone.logic.utils.ReplayGainUtil.Mode
+import org.akanework.gramophone.logic.utils.exoplayer.ExtendedAudioOutput
+import org.akanework.gramophone.logic.utils.exoplayer.ExtendedAudioOutputProvider
 import org.nift4.gramophone.hificore.AudioSystemHiddenApi
-import org.nift4.gramophone.hificore.AudioTrackHiddenApi
 import org.nift4.gramophone.hificore.ReflectionAudioEffect
-import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.min
 
 // TODO: less hacky https://github.com/nift4/media/commit/22d2156bec74542a0764bf0ec27c839cc70874ed
 // TODO: less hacky https://github.com/nift4/media/commit/2988651676987cfd42affc21e1939d6cacbfbe7f
-class PostAmpAudioSink(
-    val sink: DefaultAudioSink, val rgAp: ReplayGainAudioProcessor, val context: Context
-) : ForwardingAudioSink(sink), AudioSystemHiddenApi.VolumeChangeListener {
+class PostAmpAudioOutputProvider(
+    val sink: ExtendedAudioOutputProvider, val rgAp: ReplayGainAudioProcessor, val context: Context
+) : ForwardingAudioOutputProvider(sink), AudioSystemHiddenApi.VolumeChangeListener {
     companion object {
-        private const val TAG = "PostAmpAudioSink"
+        private const val TAG = "PostAmpAOP"
+        val isVolumeAvailable by lazy {
+            try {
+                if (!getSystemProperty("ro.vivo.os.version").isNullOrBlank())
+                    false /* Volume shouldn't be used on OriginOS for some reason */
+                else
+                    Volume.isAvailable()
+            } catch (e: Throwable) {
+                Log.e(TAG, "failed to check if volume is available", e)
+                false
+            }
+        }
+        val isDpeAvailable by lazy {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    ReflectionAudioEffect.isEffectTypeAvailable(
+                        AudioEffect.EFFECT_TYPE_DYNAMICS_PROCESSING,
+                        ReflectionAudioEffect.EFFECT_TYPE_NULL
+                    )
+                } else {
+                    false
+                }
+            } catch (e: Throwable) {
+                Log.e(TAG, "failed to check if DPE is available", e)
+                false
+            }
+        }
     }
 
     private val receiver = object : BroadcastReceiver() {
@@ -57,29 +100,6 @@ class PostAmpAudioSink(
     }
     private val audioManager = context.getSystemService<AudioManager>()!!
     private var handler: Handler? = null
-    private val isVolumeAvailable by lazy {
-        try {
-            Volume.isAvailable()
-        } catch (e: Throwable) {
-            Log.e(TAG, "failed to check if volume is available", e)
-            false
-        }
-    }
-    private val isDpeAvailable by lazy {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                ReflectionAudioEffect.isEffectTypeAvailable(
-                    AudioEffect.EFFECT_TYPE_DYNAMICS_PROCESSING,
-                    ReflectionAudioEffect.EFFECT_TYPE_NULL
-                )
-            } else {
-                false
-            }
-        } catch (e: Throwable) {
-            Log.e(TAG, "failed to check if DPE is available", e)
-            false
-        }
-    }
     private val isDpeOffloadable by lazy {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -95,6 +115,7 @@ class PostAmpAudioSink(
             false
         }
     }
+    private var currentAudioOutput: InnerAudioOutput? = null
     private var volumeEffect: VolumeEffectWrapper? = null
     private var dpeEffect: DynamicsProcessingEffectWrapper? = null
     private var eqEffect: EqEffectWrapper? = null
@@ -103,12 +124,10 @@ class PostAmpAudioSink(
     private var format: Format? = null
     private var tags: ReplayGainUtil.ReplayGainInfo? = null
     private var pendingFormat: Format? = null
-    private var pendingTags: ReplayGainUtil.ReplayGainInfo? = null
     private var lastAppliedGain: Pair<Float, Float?>? = null
     private var deviceType: Int? = null
     private var audioSessionId = 0
     private var lastOutput: Int? = null
-    private var volume = 1f
     private var rgVolume = 1f
 
     init {
@@ -160,10 +179,136 @@ class PostAmpAudioSink(
         }
     }
 
+    fun getExtendedAudioOutput() = currentAudioOutput?.ao
+
+    override fun getOutputConfig(formatConfig: AudioOutputProvider.FormatConfig): AudioOutputProvider.OutputConfig {
+        pendingFormat = formatConfig.format
+        return super.getOutputConfig(formatConfig)
+    }
+
+    override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
+        // if we can set session ID before AO creation it might lead to smoother results wrt offload
+        // tracks getting torn down on effect creation being avoided
+        if (config.audioSessionId != C.AUDIO_SESSION_ID_UNSET)
+            mySetAudioSessionId(config.audioSessionId)
+        val ao = super.getAudioOutput(config) as ExtendedAudioOutput
+        ao.audioSessionId.let {
+            if (it != C.AUDIO_SESSION_ID_UNSET)
+                mySetAudioSessionId(it)
+        }
+        if (pendingFormat != null) {
+            format = pendingFormat
+            tags = ReplayGainUtil.parse(pendingFormat)
+            pendingFormat = null
+        }
+        calculateGain() // parse new tags and apply to DPE/setVolume()
+        return InnerAudioOutput(ao).also { currentAudioOutput = it }
+    }
+
+    private inner class InnerAudioOutput(val ao: ExtendedAudioOutput) :
+        ForwardingAudioOutput(ao) {
+        var volume = 1f
+            private set
+
+        init {
+            ao.addOnRoutingChangedListener(
+                {
+                    if (ao === currentAudioOutput?.ao)
+                        myOnRoutingChanged(it.routedDevice)
+                    else
+                        updateVolumeEffect()
+                }, Handler(Looper.myLooper()!!)
+            )
+
+            ao.addListener(object : AudioOutput.Listener {
+                override fun onPositionAdvancing(playoutStartSystemTimeMs: Long) {
+                    updateVolumeEffect() // TODO: why was this needed again?
+                }
+
+                override fun onOffloadDataRequest() {
+                    // do nothing
+                }
+
+                override fun onOffloadPresentationEnded() {
+                    // do nothing
+                }
+
+                override fun onUnderrun() {
+                    // do nothing
+                }
+
+                override fun onReleased() {
+                    // do nothing
+                }
+            })
+        }
+
+        private fun myOnRoutingChanged(routedDevice: AudioDeviceInfo?) {
+            Log.d(
+                TAG, "routed device is now ${routedDevice?.productName} " +
+                        "(${routedDevice?.type?.let { audioDeviceTypeToString(context, it) }})"
+            )
+            deviceType = routedDevice?.type
+            if (dpeEffect != null) {
+                calculateGain() // device change may have changed available headroom, recalculate boost
+            } else {
+                updateVolumeEffect() // device change reset the Volume effect state, configure it again
+            }
+        }
+
+        override fun play() {
+            updateVolumeEffect() // play() will have reset volume effect state, configure it again
+            super.play()
+        }
+
+        override fun pause() {
+            updateVolumeEffect() // pause() will have reset volume effect state, configure it again
+            super.pause()
+        }
+
+        override fun flush() {
+            updateVolumeEffect() // flush() will have reset volume effect state, configure it again
+            super.flush()
+        }
+
+        override fun stop() {
+            updateVolumeEffect() // stop() will have reset volume effect state, configure it again
+            super.stop()
+        }
+
+        override fun release() {
+            if (ao === currentAudioOutput?.ao)
+                currentAudioOutput = null
+            super.release()
+        }
+
+        override fun setVolume(volume: Float) {
+            if (this.volume != volume) {
+                // Only call setVolume() if data changed to avoid needlessly resetting Volume effect
+                this.volume = volume
+                setVolumeInternal()
+            }
+        }
+
+        fun setVolumeInternal() {
+            super.setVolume(volume * rgVolume)
+            updateVolumeEffect() // setVolume() will reset volume effect state, so configure it again
+        }
+
+        override fun canReuseAudioOutput(
+            currentConfig: AudioOutputProvider.OutputConfig,
+            newFormat: AudioOutputProvider.FormatConfig,
+            newConfig: AudioOutputProvider.OutputConfig
+        ): Boolean {
+            return super.canReuseAudioOutput(currentConfig, newFormat, newConfig) &&
+                    canReuse(newFormat.format)
+        }
+    }
+
     // These can be created once handler is created and offloadEnabled is loaded, and then never
     // need to be recycled until we get released.
     private fun createEffectsIfNeeded() {
-        val offloadEnabled = offloadEnabled!!
+        val offloadEnabled = Flags.TEST_RG_OFFLOAD || offloadEnabled!!
         val handler = handler!!
         val hasOffloadDpe = isDpeAvailable && isDpeOffloadable && offloadEnabled
         val useDpeForVolume = !isVolumeAvailable && !offloadEnabled && isDpeAvailable
@@ -174,6 +319,10 @@ class PostAmpAudioSink(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             (hasOffloadDpe || useDpeForVolume)
         ) {
+            if (volumeEffect != null) {
+                volumeEffect?.releaseSafe()
+                volumeEffect = null
+            }
             if (dpeEffect != null)
                 return // we already have what we need
             dpeEffect = DynamicsProcessingEffectWrapper(handler) { audioSessionId ->
@@ -216,6 +365,10 @@ class PostAmpAudioSink(
             dpeEffect!!.audioSessionId = audioSessionId
         } else {
             if (isVolumeAvailable && !offloadEnabled) {
+                if (dpeEffect != null) {
+                    dpeEffect?.releaseSafe()
+                    dpeEffect = null
+                }
                 if (volumeEffect != null)
                     return // we already have what we need
                 volumeEffect = VolumeEffectWrapper(-100000)
@@ -224,9 +377,17 @@ class PostAmpAudioSink(
                 }
                 volumeEffect!!.audioSessionId = audioSessionId
             } else {
+                if (volumeEffect != null) {
+                    volumeEffect?.releaseSafe()
+                    volumeEffect = null
+                }
+                if (dpeEffect != null) {
+                    dpeEffect?.releaseSafe()
+                    dpeEffect = null
+                }
                 if (needToLogWhyNoEffect)
                     Log.i(TAG, "didn't init volume or dpe, e=$isVolumeAvailable " +
-                            "E=$isDpeAvailable o=$isDpeOffloadable O=$offloadEnabled")
+                            "E=$isDpeAvailable o=${isDpeAvailable && isDpeOffloadable} O=$offloadEnabled")
                 needToLogWhyNoEffect = false
             }
         }
@@ -239,66 +400,8 @@ class PostAmpAudioSink(
         }
     }
 
-    override fun setListener(listener: AudioSink.Listener) {
-        super.setListener(object : AudioSink.Listener by listener {
-            override fun onPositionAdvancing(playoutStartSystemTimeMs: Long) {
-                updateVolumeEffect() // TODO: why was this needed again?
-                listener.onPositionAdvancing(playoutStartSystemTimeMs)
-            }
-
-            override fun onOffloadBufferEmptying() {
-                listener.onOffloadBufferEmptying()
-            }
-
-            override fun onOffloadBufferFull() {
-                listener.onOffloadBufferFull()
-            }
-
-            override fun onAudioSinkError(audioSinkError: Exception) {
-                listener.onAudioSinkError(audioSinkError)
-            }
-
-            override fun onAudioCapabilitiesChanged() {
-                listener.onAudioCapabilitiesChanged()
-            }
-
-            override fun onAudioTrackInitialized(audioTrackConfig: AudioSink.AudioTrackConfig) {
-                myApplyPendingConfig()
-                listener.onAudioTrackInitialized(audioTrackConfig)
-            }
-
-            override fun onAudioTrackReleased(audioTrackConfig: AudioSink.AudioTrackConfig) {
-                listener.onAudioTrackReleased(audioTrackConfig)
-            }
-
-            override fun onSilenceSkipped() {
-                listener.onSilenceSkipped()
-            }
-
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                mySetAudioSessionId(audioSessionId)
-                listener.onAudioSessionIdChanged(audioSessionId)
-            }
-
-            @RequiresApi(Build.VERSION_CODES.M)
-            override fun onRoutingChanged(router: AudioTrack, routedDevice: AudioDeviceInfo?) {
-                myOnRoutingChanged(routedDevice)
-                listener.onRoutingChanged(router, routedDevice)
-            }
-        })
-    }
-
-    override fun configure(
-        inputFormat: Format,
-        specifiedBufferSize: Int,
-        outputChannels: IntArray?
-    ) {
-        pendingFormat = inputFormat
-        pendingTags = ReplayGainUtil.parse(pendingFormat)
-        super.configure(inputFormat, specifiedBufferSize, outputChannels)
-    }
-
-    fun canReuse(): Boolean {
+    private fun canReuse(reuseFormat: Format): Boolean {
+        val reuseTags = ReplayGainUtil.parse(reuseFormat)
         val mode: Mode
         val rgGain: Int
         val reduceGain: Boolean
@@ -310,12 +413,14 @@ class PostAmpAudioSink(
         // we won't be called if offload state changes, one can't reuse audio track in that case
         val isOffload = Flags.TEST_RG_OFFLOAD ||
                 format?.let { it.sampleMimeType != MimeTypes.AUDIO_RAW } == true ||
-                pendingFormat?.let { it.sampleMimeType != MimeTypes.AUDIO_RAW } == true
+                reuseFormat.sampleMimeType != MimeTypes.AUDIO_RAW
         if (isOffload) {
             val hasDpe = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dpeEffect?.hasControl == true
+            if (!hasDpe)
+                return true
             val calcGainAfter = ReplayGainUtil.calculateGain(
-                pendingTags, mode, rgGain, reduceGain || !hasDpe,
-                if (hasDpe) ReplayGainUtil.RATIO else null
+                reuseTags, mode, rgGain, reduceGain,
+                ReplayGainUtil.RATIO
             )
             // DPE logic relies on flush() when tags change in a way that changes the audio.
             // (Use cached gain as mode may have changed without listener being modified, so a
@@ -327,23 +432,10 @@ class PostAmpAudioSink(
                 tags, mode, rgGain, reduceGain, ReplayGainUtil.RATIO
             )?.second != null
             val compressorOnAfter = ReplayGainUtil.calculateGain(
-                pendingTags, mode, rgGain, reduceGain, ReplayGainUtil.RATIO
+                reuseTags, mode, rgGain, reduceGain, ReplayGainUtil.RATIO
             )?.second != null
             return compressorOnBefore == compressorOnAfter
         }
-    }
-
-    override fun setVolume(volume: Float) {
-        if (this.volume != volume) {
-            // Only call setVolume() if data changed to avoid needlessly resetting Volume effect
-            this.volume = volume
-            setVolumeInternal()
-        }
-    }
-
-    private fun setVolumeInternal() {
-        super.setVolume(volume * rgVolume)
-        updateVolumeEffect() // setVolume() will reset volume effect state, so configure it again
     }
 
     private fun myOnReceiveBroadcast(intent: Intent) {
@@ -376,16 +468,6 @@ class PostAmpAudioSink(
         }
     }
 
-    private fun myApplyPendingConfig() {
-        if (pendingFormat != null && pendingTags != null) {
-            format = pendingFormat
-            tags = pendingTags
-            pendingFormat = null
-            pendingTags = null
-        }
-        calculateGain() // parse new tags and apply to DPE/setVolume()
-    }
-
     private fun calculateGain() {
         val lastRgVolume = rgVolume
         // Nonchalantly borrow settings from ReplayGainAudioProcessor
@@ -401,6 +483,8 @@ class PostAmpAudioSink(
             boostGainDb = rgAp.boostGain
             reduceGain = rgAp.reduceGain
         }
+        dpeEffect?.created = isDpeAvailable && isDpeOffloadable && offloadEnabled!!
+                || boostGainDb > 0
         val useDpe = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dpeEffect?.hasControl == true
         val isOffload = Flags.TEST_RG_OFFLOAD ||
                 format?.let { it.sampleMimeType != MimeTypes.AUDIO_RAW } == true
@@ -458,13 +542,8 @@ class PostAmpAudioSink(
         }
         if (lastRgVolume != rgVolume) {
             // Only call setVolume() if data changed to avoid needlessly resetting Volume effect
-            setVolumeInternal()
+            currentAudioOutput?.setVolumeInternal()
         }
-    }
-
-    override fun setAudioSessionId(audioSessionId: Int) {
-        mySetAudioSessionId(audioSessionId)
-        super.setAudioSessionId(audioSessionId)
     }
 
     // null = offload enabled changed
@@ -486,20 +565,6 @@ class PostAmpAudioSink(
         createEffectsIfNeeded()
     }
 
-    @RequiresApi(Build.VERSION_CODES.M)
-    private fun myOnRoutingChanged(routedDevice: AudioDeviceInfo?) {
-        Log.d(
-            TAG, "routed device is now ${routedDevice?.productName} " +
-                    "(${routedDevice?.type?.let { audioDeviceTypeToString(context, it) }})"
-        )
-        deviceType = routedDevice?.type
-        if (dpeEffect != null) {
-            calculateGain() // device change may have changed available headroom, recalculate boost
-        } else {
-            updateVolumeEffect() // device change reset the Volume effect state, configure it again
-        }
-    }
-
     private fun updateVolumeEffect() {
         if (volumeEffect == null) return
         val boostGainDb: Int
@@ -518,7 +583,7 @@ class PostAmpAudioSink(
             if (curVolumeDb == null) return
             val theVolume = min(
                 volumeEffect!!.effect!!.maxLevel.toInt().toFloat(),
-                (curVolumeDb + ReplayGainUtil.amplToDb(volume) +
+                (curVolumeDb + ReplayGainUtil.amplToDb(currentAudioOutput?.volume ?: 1f) +
                         boostGainDb) * 100f
             ).toInt().toShort()
             repeat(20) { // yes, this is stupid.
@@ -527,21 +592,6 @@ class PostAmpAudioSink(
         } catch (e: Throwable) {
             Log.e(TAG, "failed to update volume effect state", e)
         }
-    }
-
-    override fun play() {
-        updateVolumeEffect() // play() will have reset volume effect state, configure it again
-        super.play()
-    }
-
-    override fun pause() {
-        updateVolumeEffect() // pause() will have reset volume effect state, configure it again
-        super.pause()
-    }
-
-    override fun flush() {
-        updateVolumeEffect() // flush() will have reset volume effect state, configure it again
-        super.flush()
     }
 
     override fun release() {
@@ -569,37 +619,6 @@ class PostAmpAudioSink(
             }
         }
         super.release()
-    }
-
-    override fun handleBuffer(
-        buffer: ByteBuffer,
-        presentationTimeUs: Long,
-        encodedAccessUnitCount: Int
-    ): Boolean {
-        val prev = sink.isAudioTrackStopped()
-        val ret = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
-        if (sink.isAudioTrackStopped() != prev) {
-            updateVolumeEffect() // stop() will have reset volume effect state, configure it again
-        }
-        return ret
-    }
-
-    private val audioTrackStoppedField by lazy {
-        DefaultAudioSink::class.java.getDeclaredField("stoppedAudioTrack").apply {
-            isAccessible = true
-        }
-    }
-
-    private fun DefaultAudioSink.isAudioTrackStopped(): Boolean {
-        return audioTrackStoppedField.get(this) as Boolean
-    }
-
-    // TODO why do we have to reflect on app code, there must be a better solution
-    private fun DefaultAudioSink.getAudioTrack(): AudioTrack? {
-        val cls = javaClass
-        val field = cls.getDeclaredField("audioTrack")
-        field.isAccessible = true
-        return field.get(this) as AudioTrack?
     }
 
     private fun getHeadroomDb(): Float {
@@ -644,10 +663,10 @@ class PostAmpAudioSink(
     // force max based on result of isAbsoluteVolume().
     private fun getCurrentMixerVolume(): Float? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) { // until incl 15 QPR0
-            val track = sink.getAudioTrack()
+            val ao = currentAudioOutput?.ao
             var output: Int? = lastOutput
-            if (track != null) {
-                output = AudioTrackHiddenApi.getOutput(track)
+            if (ao != null) {
+                output = ao.getOutputPort()
                 lastOutput = output
             }
             if (output != null) {
@@ -655,11 +674,7 @@ class PostAmpAudioSink(
                     AudioManager.STREAM_MUSIC, output
                 )
                 if (streamVolume != null) {
-                    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        streamVolume // streamVolume is -96f..0f dB
-                    } else {
-                        ReplayGainUtil.amplToDb(streamVolume) // streamVolume is 0f..1f
-                    }
+                    return streamVolume // streamVolume is -96f..0f dB
                 }
             }
         }
@@ -706,9 +721,6 @@ class PostAmpAudioSink(
         isA2dpAbsoluteVolumeOff: Boolean = false,
         isHdmiCecVolumeOff: Boolean = false
     ): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            throw IllegalStateException("isAbsoluteVolume($deviceType) before M")
-        }
         // TODO: try detecting absence of bluetooth absolute volume using old AVRCP (oreo era) class
         // LEA having abs vol is a safe assumption, as LEA absolute volume is forced. Same for ASHA.
         return !isA2dpAbsoluteVolumeOff && deviceType == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||

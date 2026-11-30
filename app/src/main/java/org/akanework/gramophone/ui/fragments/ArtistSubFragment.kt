@@ -47,6 +47,10 @@ import org.akanework.gramophone.ui.adapters.SongAdapter
  * @see GeneralSubFragment
  */
 class ArtistSubFragment : BaseFragment(true), PopupTextProvider {
+    companion object {
+        private const val TAG = "ArtistSubFragment"
+    }
+
     private lateinit var albumAdapter: AlbumAdapter
     private lateinit var songAdapter: SongAdapter
     private var recyclerView: MyRecyclerView? = null
@@ -69,17 +73,20 @@ class ArtistSubFragment : BaseFragment(true), PopupTextProvider {
             if (itemType == R.id.album_artist)
                 it.albumArtistListFlow else it.artistListFlow
         }.map { it.find { it.id == id } }
+        val title = item.map { it?.title ?: requireContext().getString(R.string.unknown_artist) }
         albumAdapter = AlbumAdapter(
-            this, item.map { it?.albumList },
+            this, title, item.map { it?.albumList },
             isSubFragment = itemType
         )
         albumAdapter.decorAdapter.jumpDownPos = { albumAdapter.concatAdapter.itemCount }
         songAdapter = SongAdapter(
             this,
+            title,
             item.map { it?.songList },
             isSubFragment = itemType
         )
         songAdapter.decorAdapter.jumpUpPos = { 0 }
+        songAdapter.decorAdapter.offsetPos = { albumAdapter.concatAdapter.itemCount }
         val ih = DefaultItemHeightHelper.concatItemHeightHelper(
             albumAdapter.itemHeightHelper,
             { albumAdapter.concatAdapter.itemCount }, songAdapter.itemHeightHelper
@@ -96,7 +103,6 @@ class ArtistSubFragment : BaseFragment(true), PopupTextProvider {
         topAppBar.setNavigationOnClickListener {
             requireActivity().supportFragmentManager.popBackStack()
         }
-        val title = item.map { it?.title ?: requireContext().getString(R.string.unknown_artist) }
         lifecycleScope.launch(Dispatchers.Default) {
             title.collect {
                 withContext(Dispatchers.Main) {

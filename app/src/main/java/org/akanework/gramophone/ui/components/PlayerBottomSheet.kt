@@ -42,15 +42,17 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.Log
 import androidx.media3.session.MediaController
-import androidx.preference.PreferenceManager
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetBehavior.BottomSheetCallback
 import com.google.android.material.motion.MaterialBottomContainerBackHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.akanework.gramophone.BuildConfig
 import org.akanework.gramophone.R
 import org.akanework.gramophone.logic.clone
 import org.akanework.gramophone.logic.fadOutAnimation
-import org.akanework.gramophone.logic.getBooleanStrict
 import org.akanework.gramophone.logic.ui.MyBottomSheetBehavior
 import org.akanework.gramophone.ui.MainActivity
 
@@ -76,12 +78,13 @@ class PlayerBottomSheet private constructor(
 
     private val activity
         get() = context as MainActivity
-    private val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
     private val lifecycleOwner: LifecycleOwner
         get() = activity
     private val handler = Handler(Looper.getMainLooper())
     private val instance: MediaController?
         get() = activity.getPlayer()
+    private val fragmentContainer: View by lazy { activity.findViewById(R.id.container)!! }
+    private val lyricsFrame: View by lazy { activity.findViewById(R.id.lyric_framelayout)!! }
     private var lastActuallyVisible: Boolean? = null
     private var lastMeasuredHeight: Int? = null
     var visible = false
@@ -109,20 +112,22 @@ class PlayerBottomSheet private constructor(
 
     init {
         inflate(context, R.layout.bottom_sheet, this)
-        previewPlayer = findViewById(R.id.preview_player)
-        fullPlayer = findViewById(R.id.full_player)
+        previewPlayer = findViewById(R.id.preview_player)!!
+        fullPlayer = findViewById(R.id.full_player)!!
 
-        setOnClickListener {
-            if (standardBottomSheetBehavior!!.state == BottomSheetBehavior.STATE_COLLAPSED) {
-                standardBottomSheetBehavior!!.state = BottomSheetBehavior.STATE_EXPANDED
-            }
-        }
+        setOnClickListener { open() }
 
         activity.controllerViewModel.addRecreationalPlayerListener(activity.lifecycle, this) {
             onMediaItemTransition(
                 instance?.currentMediaItem,
                 Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
             )
+        }
+    }
+
+    fun open() {
+        if (standardBottomSheetBehavior!!.state == BottomSheetBehavior.STATE_COLLAPSED) {
+            standardBottomSheetBehavior!!.state = BottomSheetBehavior.STATE_EXPANDED
         }
     }
 
@@ -133,31 +138,53 @@ class PlayerBottomSheet private constructor(
         ) {
             when (newState) {
                 BottomSheetBehavior.STATE_COLLAPSED -> {
-                    fullPlayer.visibility = GONE
+                    fullPlayer.visibilityDueToBottomSheet = GONE
                     previewPlayer.visibility = VISIBLE
+                    fragmentContainer.visibility = VISIBLE
+                    lyricsFrame.visibility = GONE
                     previewPlayer.alpha = 1f
                     fullPlayer.alpha = 0f
+                    lyricsFrame.alpha = 0f
                     bottomSheetBackCallback!!.isEnabled = false
                 }
 
                 BottomSheetBehavior.STATE_DRAGGING, BottomSheetBehavior.STATE_SETTLING -> {
-                    fullPlayer.visibility = VISIBLE
+                    fullPlayer.visibilityDueToBottomSheet = VISIBLE
                     previewPlayer.visibility = VISIBLE
+                    fragmentContainer.visibility = VISIBLE
+                    lyricsFrame.visibility = VISIBLE
                 }
 
-                BottomSheetBehavior.STATE_EXPANDED, BottomSheetBehavior.STATE_HALF_EXPANDED -> {
+                BottomSheetBehavior.STATE_EXPANDED -> {
                     previewPlayer.visibility = GONE
-                    fullPlayer.visibility = VISIBLE
+                    fullPlayer.visibilityDueToBottomSheet = VISIBLE
+                    // TODO: uncomment fragmentContainer.visibility = INVISIBLE
+                    lyricsFrame.visibility = VISIBLE
                     previewPlayer.alpha = 0f
                     fullPlayer.alpha = 1f
+                    lyricsFrame.alpha = 1f
+                    bottomSheetBackCallback!!.isEnabled = true
+                }
+
+                 BottomSheetBehavior.STATE_HALF_EXPANDED -> {
+                    previewPlayer.visibility = GONE
+                    fullPlayer.visibilityDueToBottomSheet = VISIBLE
+                    fragmentContainer.visibility = VISIBLE
+                    lyricsFrame.visibility = VISIBLE
+                    previewPlayer.alpha = 0f
+                    fullPlayer.alpha = 1f
+                    lyricsFrame.alpha = 1f
                     bottomSheetBackCallback!!.isEnabled = true
                 }
 
                 BottomSheetBehavior.STATE_HIDDEN -> {
                     previewPlayer.visibility = GONE
-                    fullPlayer.visibility = GONE
+                    fullPlayer.visibilityDueToBottomSheet = GONE
+                    fragmentContainer.visibility = VISIBLE
+                    lyricsFrame.visibility = GONE
                     previewPlayer.alpha = 0f
                     fullPlayer.alpha = 0f
+                    lyricsFrame.alpha = 0f
                     bottomSheetBackCallback!!.isEnabled = false
                 }
             }
@@ -172,10 +199,12 @@ class PlayerBottomSheet private constructor(
                 // hidden state
                 previewPlayer.alpha = 1 - (-1 * slideOffset)
                 fullPlayer.alpha = 0f
+                lyricsFrame.alpha = 0f
                 return
             }
             previewPlayer.alpha = 1 - (slideOffset)
             fullPlayer.alpha = slideOffset
+            lyricsFrame.alpha = slideOffset
         }
     }
 
@@ -318,6 +347,8 @@ class PlayerBottomSheet private constructor(
         previewPlayer.setPadding(myInsets.left, 0, myInsets.right, myInsets.bottom)
         // Let fullPlayer handle insets itself (and discard result as it's irrelevant to hierarchy)
         ViewCompat.dispatchApplyWindowInsets(fullPlayer, insets.clone())
+        // Same for lyrics view
+        ViewCompat.dispatchApplyWindowInsets(fullPlayer.bottomSheetFullLyricView, insets.clone())
         // Now make sure BottomSheetBehaviour has the correct View height set.
         if (isLaidOut && !isLayoutRequested) {
             updatePeekHeight()
@@ -348,18 +379,27 @@ class PlayerBottomSheet private constructor(
         mediaItem: MediaItem?,
         reason: Int,
     ) {
-        var newState = standardBottomSheetBehavior?.state
-        if ((instance?.mediaItemCount ?: 0) > 0 && visible) {
-            if (newState != BottomSheetBehavior.STATE_EXPANDED) {
-                newState = BottomSheetBehavior.STATE_COLLAPSED
+        val shouldBeHidden = (instance?.mediaItemCount ?: 0) <= 0 || !visible
+        CoroutineScope(Dispatchers.Main).launch {
+            while (standardBottomSheetBehavior?.state == BottomSheetBehavior.STATE_SETTLING) {
+                delay(100)
             }
-        } else {
-            newState = BottomSheetBehavior.STATE_HIDDEN
-        }
-        handler.post {
-            // if we are destroyed after onMediaItemTransition but before this runs,
-            // standardBottomSheetBehavior will be null
-            standardBottomSheetBehavior?.state = newState
+            doOnLayout {
+                val state = standardBottomSheetBehavior?.state
+                val newState = if (!shouldBeHidden) {
+                    if (state != BottomSheetBehavior.STATE_EXPANDED
+                        && state != BottomSheetBehavior.STATE_COLLAPSED) {
+                        BottomSheetBehavior.STATE_COLLAPSED
+                    } else null
+                } else {
+                    BottomSheetBehavior.STATE_HIDDEN
+                }
+                // if we are destroyed after onMediaItemTransition but before this runs,
+                // standardBottomSheetBehavior will be null
+                if (newState != null) {
+                    standardBottomSheetBehavior?.state = newState
+                }
+            }
         }
     }
 
