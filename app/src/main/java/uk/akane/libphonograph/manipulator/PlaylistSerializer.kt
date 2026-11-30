@@ -641,7 +641,7 @@ object PlaylistSerializer {
                                     }""""
                                 } else ""
                             out.append(
-                                "#EXTINF:${it.durationMs ?: -1}$tvKeys," +
+                                "#EXTINF:${it.durationMs?.div(1000u) ?: -1}$tvKeys," +
                                         "${it.title ?: it.nameWithoutExtension}\r\n"
                             )
                         }
@@ -748,7 +748,7 @@ object PlaylistSerializer {
                     val out = "[playlist]\r\n" + songs.mapIndexed { i, it ->
                         "File${i + 1}=${it.toRelativeString(parent)}\r\n" +
                                 "Title${i + 1}=${it.title ?: it.nameWithoutExtension}\r\n" +
-                                "Length${i + 1}=${it.durationMs ?: -1}"
+                                "Length${i + 1}=${it.durationMs?.div(1000u) ?: -1}"
                     }.joinToString("\r\n").trim() +
                             "\r\nNumberOfEntries=${songs.size}\r\nVersion=2\r\n"
                     os.use { it.writer().use { writer -> writer.write(out) } }

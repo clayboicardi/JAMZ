@@ -1,0 +1,57 @@
+package org.akanework.gramophone
+
+import android.net.Uri
+import org.akanework.gramophone.logic.isSuggestPath
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import uk.akane.libphonograph.manipulator.PlaylistSerializer
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+class PlaylistDurationTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private fun roundTrip(ext: String): Pair<String, ULong?> {
+        val dir = tmp.newFolder()
+        val song = File(dir, "song.flac").apply { writeText("") }
+        val out = File(dir, "list.$ext")
+        val playlist = PlaylistSerializer.Playlist(
+            listOf(PlaylistSerializer.Entry(listOf(Uri.fromFile(song)), title = "Song",
+                durationMs = 180_000uL))
+        )
+        PlaylistSerializer.write(RuntimeEnvironment.getApplication(), out, Uri.fromFile(out),
+            playlist)
+        return out.readText() to PlaylistSerializer.read(out).entries.single().durationMs
+    }
+
+    @Test
+    fun m3uWritesSecondsAndRoundTrips() {
+        val (text, readBack) = roundTrip("m3u")
+        assertTrue(text, text.contains("#EXTINF:180,"))
+        assertEquals(180_000uL, readBack)
+    }
+
+    @Test
+    fun plsWritesSecondsAndRoundTrips() {
+        val (text, readBack) = roundTrip("pls")
+        assertTrue(text, text.contains("Length1=180"))
+        assertEquals(180_000uL, readBack)
+    }
+
+    @Test
+    fun searchSuggestionPathsMatchDespiteLeadingSlash() {
+        val q = Uri.parse("content://com.clayboi.player.search/search_suggest_query/abc?limit=5")
+        assertTrue(isSuggestPath(q, "search_suggest_query"))
+        assertFalse(isSuggestPath(q, "search_suggest_shortcut"))
+        assertFalse(isSuggestPath(Uri.parse("content://x/other"), "search_suggest_query"))
+    }
+}
