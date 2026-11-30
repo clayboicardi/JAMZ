@@ -385,15 +385,18 @@ private class SafeDelimitedStringDecat(delimiter: String, str: String) {
     }
 }
 
-private object PrefsListUtils {
+internal object PrefsListUtils {
     fun parse(stringSet: Set<String>, groupStr: String): List<String> {
         if (groupStr.isEmpty()) return emptyList()
-        val groups = groupStr.split(",")
-        return groups.map { hc ->
-            stringSet.firstOrNull { it.hashCode().toString() == hc }
-                ?: throw NoSuchElementException(
-                    "tried to find \"$hc\" (from \"$groupStr\") in: " +
-                            stringSet.joinToString { it.hashCode().toString() })
+        // Index once instead of scanning the whole set per entry: the old lookup was O(n^2) and
+        // took tens of seconds for a whole-library (~40k track) queue. putIfAbsent keeps the old
+        // "first match in set iteration order wins" behaviour on hash collisions.
+        val byHash = HashMap<String, String>(stringSet.size * 2)
+        for (s in stringSet) byHash.putIfAbsent(s.hashCode().toString(), s)
+        return groupStr.split(",").map { hc ->
+            byHash[hc] ?: throw NoSuchElementException(
+                "tried to find \"$hc\" in ${stringSet.size} saved entries"
+            )
         }
     }
 
