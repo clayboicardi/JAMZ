@@ -219,6 +219,22 @@ android {
             isPseudoLocalesEnabled = true
             applicationIdSuffix = ".debug"
         }
+        // JAMZ daily driver: release-grade performance (R8, resource shrinking, baseline profile
+        // AOT, no debuggable/StrictMode overhead) but signed with the local debug key and using the
+        // debug application ID, so it installs over an existing debug build keeping all data.
+        // arm64-v8a only (Pixel 10 Pro XL / Tensor). Build: ./gradlew :app:assembleDaily
+        create("daily") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
+            ndk.abiFilters += "arm64-v8a"
+            matchingFallbacks += "release"
+        }
         forEach {
             it.vcsInfo {
                 include = false
@@ -232,6 +248,10 @@ android {
     }
 
     sourceSets {
+        getByName("daily") {
+            // reuse the release baseline/startup profiles so ART AOT-compiles hot paths
+            baselineProfiles.directories += "src/release/generated/baselineProfiles"
+        }
         getByName("debug") {
             // This does NOT remove src/debug/ source sets, hence "debug" is a superset of "userdebug"
             // TODO it seems this broke and that caused Reflections to crash
