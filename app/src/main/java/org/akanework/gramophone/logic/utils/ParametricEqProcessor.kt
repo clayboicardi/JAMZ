@@ -12,17 +12,20 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Media3 BaseAudioProcessor that chains 31 biquad filters for parametric EQ.
- * Follows the ReplayGainAudioProcessor pattern:
- * - onConfigure() returns ENCODING_PCM_FLOAT output
- * - Uses ToFloatPcmAudioProcessor for non-float input conversion
- * - Thread-safe config handoff via AtomicReference
- * - Clears filter state on flush to prevent artifacts on seek/track change
+ * Media3 BaseAudioProcessor that chains up to 31 biquad filters for parametric EQ.
+ * - Always outputs ENCODING_PCM_FLOAT (converting int PCM with ToFloatPcmAudioProcessor)
+ * - Thread-safe config handoff from the UI via AtomicReference
+ * - Format-dependent state is only switched in onFlush(): DefaultAudioSink configures processors
+ *   for the next stream *before* draining the old one through them, so onConfigure() must not
+ *   touch anything queueInput() uses.
  */
 class ParametricEqProcessor : BaseAudioProcessor() {
 
     companion object {
         private const val TAG = "ParametricEQ"
+
+        /** Bands at or above this fraction of the sample rate are bypassed (unstable/aliased). */
+        private const val MAX_FREQ_FRACTION_OF_SAMPLE_RATE = 0.49f
 
         /** Singleton for UI access. Set by GramophoneRenderFactory, cleared on release. */
         @Volatile
@@ -40,8 +43,13 @@ class ParametricEqProcessor : BaseAudioProcessor() {
     private val pendingConfig = AtomicReference<EqConfig?>(null)
 
     // Active state (only accessed on audio thread)
+    /** Whether the *active* input (since last flush) is float; snapshot, see class docs. */
+    private var inputIsFloat = true
+    /** One filter per configured band (kept so edits don't reset state). */
+    private var bandFilters: Array<BiquadFilter> = emptyArray()
+    private var bandActive = BooleanArray(0)
+    /** Filters that actually change the signal, in band order (subset of [bandFilters]). */
     private var filters: Array<BiquadFilter> = emptyArray()
-    private var bandConfigs: List<BandConfig> = emptyList()
     private var eqEnabled = false
     private var preampLinear = 1f
     private var currentSampleRate = 0
@@ -50,14 +58,10 @@ class ParametricEqProcessor : BaseAudioProcessor() {
 
     // Crossfade state for smooth preset transitions
     private var oldFilters: Array<BiquadFilter> = emptyArray()
-    private var oldBandConfigs: List<BandConfig> = emptyList()
     private var oldPreampLinear = 1f
     private var crossfadeFramesRemaining = 0
     private var crossfadeTotalFrames = 0
     private var isCrossfading = false
-
-    // Pending fields committed in onFlush (same pattern as ReplayGainAudioProcessor)
-    private var pendingActive = false
 
     /**
      * Called from UI thread to update the EQ configuration.
@@ -68,24 +72,15 @@ class ParametricEqProcessor : BaseAudioProcessor() {
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        // Always output float — keeps format consistent regardless of EQ enabled state
-        pendingActive = true
-        val newSampleRate = inputAudioFormat.sampleRate
-        val newChannelCount = inputAudioFormat.channelCount
-        val sampleRateChanged = newSampleRate != currentSampleRate
-        val channelCountChanged = newChannelCount != currentChannelCount
-
-        toFloatPcmAudioProcessor.configure(inputAudioFormat)
-
-        // Recalculate coefficients if sample rate or channel count changed
-        if ((sampleRateChanged || channelCountChanged) && currentConfig != null) {
-            currentSampleRate = newSampleRate
-            currentChannelCount = newChannelCount
-            // Force rebuild filters for new format
-            filters = emptyArray()
-            applyConfig(currentConfig!!)
+        // Only validate/prepare here; the new format takes effect in onFlush().
+        try {
+            toFloatPcmAudioProcessor.configure(inputAudioFormat)
+        } catch (e: AudioProcessor.UnhandledAudioFormatException) {
+            // e.g. 8-bit PCM: pass through untouched rather than failing playback
+            Log.w(TAG, "unsupported input $inputAudioFormat, bypassing EQ")
+            return AudioProcessor.AudioFormat.NOT_SET
         }
-
+        // Always output float — keeps format consistent regardless of EQ enabled state
         return AudioProcessor.AudioFormat(
             inputAudioFormat.sampleRate,
             inputAudioFormat.channelCount,
@@ -103,7 +98,7 @@ class ParametricEqProcessor : BaseAudioProcessor() {
         if (inputBuffer.hasRemaining()) {
             // Convert to float if needed
             val floatInput: ByteBuffer
-            if (toFloatPcmAudioProcessor.isActive) {
+            if (!inputIsFloat) {
                 toFloatPcmAudioProcessor.queueInput(inputBuffer)
                 floatInput = toFloatPcmAudioProcessor.output
             } else {
@@ -112,71 +107,39 @@ class ParametricEqProcessor : BaseAudioProcessor() {
 
             val channelCount = outputAudioFormat.channelCount
 
-            if (eqEnabled && filters.isNotEmpty()) {
-                if (isCrossfading && crossfadeFramesRemaining > 0) {
+            if (eqEnabled) {
+                var frame = 0
+                if (isCrossfading) {
                     // Crossfade: process through both old and new filter chains
-                    for (frame in 0 until frameCount) {
+                    while (frame < frameCount && crossfadeFramesRemaining > 0) {
+                        // Cos/sin crossfade for energy preservation
+                        val t = 1.0f - (crossfadeFramesRemaining.toFloat() / crossfadeTotalFrames)
+                        val fadeIn = sin(t * Math.PI.toFloat() / 2f)
+                        val fadeOut = cos(t * Math.PI.toFloat() / 2f)
                         for (ch in 0 until channelCount) {
                             val inputSample = floatInput.getFloat()
-
-                            // Old chain
                             var oldSample = inputSample * oldPreampLinear
-                            for (i in oldFilters.indices) {
-                                if (i < oldBandConfigs.size && oldBandConfigs[i].enabled) {
-                                    oldSample = oldFilters[i].processSample(ch, oldSample)
-                                }
-                            }
-
-                            // New chain
+                            for (f in oldFilters) oldSample = f.processSample(ch, oldSample)
                             var newSample = inputSample * preampLinear
-                            for (i in filters.indices) {
-                                if (bandConfigs[i].enabled) {
-                                    newSample = filters[i].processSample(ch, newSample)
-                                }
-                            }
-
-                            // Cos/sin crossfade for energy preservation
-                            val t = 1.0f - (crossfadeFramesRemaining.toFloat() / crossfadeTotalFrames)
-                            val fadeIn = sin(t * Math.PI.toFloat() / 2f)
-                            val fadeOut = cos(t * Math.PI.toFloat() / 2f)
+                            for (f in filters) newSample = f.processSample(ch, newSample)
                             outputBuffer.putFloat(oldSample * fadeOut + newSample * fadeIn)
-
-                            if (ch == channelCount - 1) crossfadeFramesRemaining--
                         }
-                        if (crossfadeFramesRemaining <= 0) {
-                            isCrossfading = false
-                            for (f in oldFilters) f.clearState()
-                            // Process remaining frames normally
-                            break
-                        }
+                        crossfadeFramesRemaining--
+                        frame++
                     }
-                    // If crossfade ended mid-buffer, process remaining frames normally
-                    while (floatInput.hasRemaining() && outputBuffer.hasRemaining()) {
-                        val inputSample = floatInput.getFloat()
-                        var sample = inputSample * preampLinear
-                        for (i in filters.indices) {
-                            if (bandConfigs[i].enabled) {
-                                sample = filters[i].processSample(
-                                    (outputBuffer.position() / 4) % channelCount, sample
-                                )
-                            }
-                        }
+                    if (crossfadeFramesRemaining <= 0) {
+                        isCrossfading = false
+                        oldFilters = emptyArray()
+                    }
+                }
+                // Normal processing through biquad cascade (rest of the buffer)
+                while (frame < frameCount) {
+                    for (ch in 0 until channelCount) {
+                        var sample = floatInput.getFloat() * preampLinear
+                        for (f in filters) sample = f.processSample(ch, sample)
                         outputBuffer.putFloat(sample)
                     }
-                } else {
-                    // Normal processing through biquad cascade
-                    for (frame in 0 until frameCount) {
-                        for (ch in 0 until channelCount) {
-                            var sample = floatInput.getFloat()
-                            sample *= preampLinear
-                            for (i in filters.indices) {
-                                if (bandConfigs[i].enabled) {
-                                    sample = filters[i].processSample(ch, sample)
-                                }
-                            }
-                            outputBuffer.putFloat(sample)
-                        }
-                    }
+                    frame++
                 }
             } else {
                 // Pass-through: just copy float samples unchanged
@@ -184,6 +147,7 @@ class ParametricEqProcessor : BaseAudioProcessor() {
             }
 
             floatInput.position(floatInput.limit())
+            inputBuffer.position(inputBuffer.limit())
         }
 
         outputBuffer.flip()
@@ -191,25 +155,35 @@ class ParametricEqProcessor : BaseAudioProcessor() {
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
         toFloatPcmAudioProcessor.flush(streamMetadata)
+        // inputAudioFormat/outputAudioFormat now describe the new stream.
+        inputIsFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+        val config = pendingConfig.getAndSet(null) ?: currentConfig
+        if (config != null) {
+            // Rebuilds coefficients if the sample rate / channel count changed.
+            applyConfig(config, allowCrossfade = false)
+        }
         // Clear all filter state to prevent artifacts on seek/track change
         for (filter in filters) {
             filter.clearState()
         }
-        // Apply any pending config
-        checkPendingConfig()
+        isCrossfading = false
+        oldFilters = emptyArray()
     }
 
     override fun onReset() {
         toFloatPcmAudioProcessor.reset()
         filters = emptyArray()
+        bandFilters = emptyArray()
+        bandActive = BooleanArray(0)
         oldFilters = emptyArray()
-        bandConfigs = emptyList()
-        oldBandConfigs = emptyList()
+        inputIsFloat = true
         eqEnabled = false
         preampLinear = 1f
         oldPreampLinear = 1f
         currentSampleRate = 0
         currentChannelCount = 0
+        // keep the last config: reset() is followed by configure()/flush() for the next stream
+        pendingConfig.compareAndSet(null, currentConfig)
         currentConfig = null
         isCrossfading = false
         crossfadeFramesRemaining = 0
@@ -221,83 +195,89 @@ class ParametricEqProcessor : BaseAudioProcessor() {
      */
     private fun checkPendingConfig() {
         pendingConfig.getAndSet(null)?.let { config ->
-            applyConfig(config)
+            applyConfig(config, allowCrossfade = true)
         }
     }
 
     /**
-     * Apply a new EQ configuration. Only called on the audio thread.
+     * Apply a new EQ configuration for the active output format. Only called on the audio thread.
      * Uses crossfade when many bands change at once (preset switch) to prevent clicks.
      */
-    private fun applyConfig(config: EqConfig) {
+    private fun applyConfig(config: EqConfig, allowCrossfade: Boolean) {
         val oldConfig = currentConfig
+        val sampleRate = outputAudioFormat.sampleRate.takeIf { it > 0 } ?: 44100
+        val channelCount = outputAudioFormat.channelCount.takeIf { it > 0 } ?: 2
+        val formatChanged = sampleRate != currentSampleRate || channelCount != currentChannelCount
         currentConfig = config
         eqEnabled = config.enabled
-
-        val sampleRate = if (outputAudioFormat != AudioProcessor.AudioFormat.NOT_SET)
-            outputAudioFormat.sampleRate else 44100
-        val channelCount = if (outputAudioFormat != AudioProcessor.AudioFormat.NOT_SET)
-            outputAudioFormat.channelCount else 2
-        val maxCh = channelCount.coerceAtLeast(8)
 
         // Count how many bands changed (to decide if crossfade is needed)
         val changedBandCount = if (oldConfig != null) {
             config.bands.indices.count { i ->
-                i < oldConfig.bands.size && config.bands[i].gainDb != oldConfig.bands[i].gainDb
+                i >= oldConfig.bands.size || config.bands[i] != oldConfig.bands[i]
             }
         } else 0
+        val needsCrossfade = allowCrossfade && !formatChanged && changedBandCount > 3 &&
+                filters.isNotEmpty() && oldConfig?.enabled == true && config.enabled
 
-        val needsCrossfade = changedBandCount > 3 && oldConfig != null && filters.isNotEmpty()
-
+        val maxChannels = channelCount.coerceAtLeast(8)
         if (needsCrossfade) {
-            // Save old filter state for crossfade
+            // Snapshot the old chain (coefficients + state) to keep it running for the crossfade
             oldPreampLinear = preampLinear
-            oldBandConfigs = bandConfigs
-            if (oldFilters.size != filters.size) {
-                oldFilters = Array(filters.size) { BiquadFilter(maxChannels = maxCh) }
-            }
-            for (i in filters.indices) {
-                oldFilters[i].copyFrom(filters[i])
+            oldFilters = Array(filters.size) { i ->
+                BiquadFilter(maxChannels = maxChannels).also { it.copyFrom(filters[i]) }
             }
         }
 
         preampLinear = 10f.pow(config.preampDb / 20f)
-        bandConfigs = config.bands
+        currentSampleRate = sampleRate
+        currentChannelCount = channelCount
 
-        // Rebuild filters if band count changed or sample rate/channels changed
-        if (filters.size != config.bands.size ||
-            currentSampleRate != sampleRate ||
-            currentChannelCount != channelCount
-        ) {
-            filters = Array(config.bands.size) { BiquadFilter(maxChannels = maxCh) }
-            currentSampleRate = sampleRate
-            currentChannelCount = channelCount
+        // One filter object per band so a band keeps its state while being edited; only bands
+        // that change the signal are processed: skip disabled ones, 0 dB peaking/shelves (exactly
+        // identity) and anything at/above Nyquist (would be unstable). Saves most of the per-sample
+        // work for typical configs and keeps low sample rate files from blowing up.
+        if (formatChanged || bandFilters.size != config.bands.size) {
+            bandFilters = Array(config.bands.size) { BiquadFilter(maxChannels = maxChannels) }
+            bandActive = BooleanArray(config.bands.size)
         }
-
-        // Configure each filter with its band parameters
+        val maxFreq = sampleRate * MAX_FREQ_FRACTION_OF_SAMPLE_RATE
+        val active = ArrayList<BiquadFilter>(config.bands.size)
         for (i in config.bands.indices) {
             val band = config.bands[i]
-            filters[i].configure(
-                type = band.filterType.toBiquadType(),
-                sampleRate = sampleRate,
-                frequencyHz = band.frequencyHz,
-                gainDb = band.gainDb,
-                q = band.q
-            )
+            val isActive = band.enabled && band.frequencyHz > 0f && band.frequencyHz < maxFreq &&
+                    band.q > 0f && !(band.gainDb == 0f && (band.filterType == FilterType.PEAKING ||
+                    band.filterType == FilterType.LOW_SHELF ||
+                    band.filterType == FilterType.HIGH_SHELF))
+            if (isActive) {
+                val filter = bandFilters[i]
+                filter.configure(
+                    type = band.filterType.toBiquadType(),
+                    sampleRate = sampleRate,
+                    frequencyHz = band.frequencyHz,
+                    gainDb = band.gainDb,
+                    q = band.q
+                )
+                // State left over from before the band was bypassed is stale
+                if (!bandActive[i] || needsCrossfade) filter.clearState()
+                active.add(filter)
+            }
+            bandActive[i] = isActive
         }
+        filters = active.toTypedArray()
 
         if (needsCrossfade) {
-            // Clear state on new filters (start fresh for crossfade)
-            for (f in filters) f.clearState()
             // ~10ms crossfade at current sample rate
             crossfadeTotalFrames = (sampleRate * 0.01).toInt().coerceIn(128, 2048)
             crossfadeFramesRemaining = crossfadeTotalFrames
             isCrossfading = true
         } else {
             isCrossfading = false
+            oldFilters = emptyArray()
         }
 
         Log.d(TAG, "Config applied: enabled=$eqEnabled, preamp=${config.preampDb}dB, " +
-                "bands=${config.bands.size}, sampleRate=$sampleRate, crossfade=$needsCrossfade")
+                "bands=${config.bands.size} (active ${active.size}), sampleRate=$sampleRate, " +
+                "crossfade=$needsCrossfade")
     }
 }
