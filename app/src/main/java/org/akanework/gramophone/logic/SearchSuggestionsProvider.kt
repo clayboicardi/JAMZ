@@ -33,6 +33,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.akanework.gramophone.R
 
+/**
+ * Whether [uri]'s first path segment is the given SearchManager suggestion path. Comparing
+ * against Uri.path doesn't work: it has a leading '/', the SearchManager constants don't.
+ */
+internal fun isSuggestPath(uri: Uri, path: String): Boolean = uri.pathSegments.firstOrNull() == path
+
 class SearchSuggestionsProvider : ContentProvider() {
     override fun delete(
         uri: Uri,
@@ -43,10 +49,10 @@ class SearchSuggestionsProvider : ContentProvider() {
     }
 
     override fun getType(uri: Uri): String? {
-        if (uri.path?.startsWith(SearchManager.SUGGEST_URI_PATH_QUERY) == true) {
+        if (isSuggestPath(uri, SearchManager.SUGGEST_URI_PATH_QUERY)) {
             return SearchManager.SUGGEST_MIME_TYPE
         }
-        if (uri.path?.startsWith(SearchManager.SUGGEST_URI_PATH_SHORTCUT) == true) {
+        if (isSuggestPath(uri, SearchManager.SUGGEST_URI_PATH_SHORTCUT)) {
             if (uri.lastPathSegment?.toLong() == null || queryCachedShortcut(ContentUris
                 .parseId(uri)).moveToFirst()) {
                 return SearchManager.SHORTCUT_MIME_TYPE
@@ -73,10 +79,10 @@ class SearchSuggestionsProvider : ContentProvider() {
         selectionArgs: Array<out String?>?,
         sortOrder: String?
     ): Cursor? {
-        if (uri.path!!.startsWith(SearchManager.SUGGEST_URI_PATH_SHORTCUT)) {
+        if (isSuggestPath(uri, SearchManager.SUGGEST_URI_PATH_SHORTCUT)) {
             return queryCachedShortcut(ContentUris.parseId(uri))
         }
-        if (uri.path!!.startsWith(SearchManager.SUGGEST_URI_PATH_QUERY)) {
+        if (isSuggestPath(uri, SearchManager.SUGGEST_URI_PATH_QUERY)) {
             val limit = uri.getQueryParameter(SearchManager.SUGGEST_PARAMETER_LIMIT)?.toInt()
             return querySuggestions(selectionArgs!!.first()!!, limit)
         }
