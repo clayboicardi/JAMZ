@@ -520,6 +520,11 @@ class GramophonePlaybackService : MediaLibraryService(), MediaSessionService.Lis
                 if (items != null) {
                     if (endedWorkaroundPlayer?.nextShuffleOrder != null)
                         throw IllegalStateException("shuffleFactory was found orphaned")
+                    // A controller (lock screen / notification playback resumption, Assistant, the
+                    // app UI) may have set media items while we were decoding the saved queue.
+                    // Don't clobber them (upstream Gramophone #903).
+                    if (lastPlayedManager.allowSavingState)
+                        return@restore
                     endedWorkaroundPlayer?.nextShuffleOrder = factory.toFactory()
                     try {
                         mediaSession?.player?.setMediaItems(
@@ -544,7 +549,6 @@ class GramophonePlaybackService : MediaLibraryService(), MediaSessionService.Lis
                         handler.post { mediaSession?.player?.prepare() }
                     }
                 }
-                lastPlayedManager.allowSavingState = true
             }
         }
         if (Flags.FAVORITE_SONGS) {
@@ -1246,6 +1250,8 @@ class GramophonePlaybackService : MediaLibraryService(), MediaSessionService.Lis
 
     override fun onTimelineChanged(timeline: Timeline, reason: @Player.TimelineChangeReason Int) {
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+            // Media items were applied (by restore or by a controller); saving is safe from now on.
+            lastPlayedManager.allowSavingState = true
             refreshMediaButtonCustomLayout()
             if (!computeRgMode(false))
                 throw IllegalStateException("unreachable, mode failed with force=false")
