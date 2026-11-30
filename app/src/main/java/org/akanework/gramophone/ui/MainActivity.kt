@@ -52,6 +52,7 @@ import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.content.IntentCompat
+import androidx.core.content.edit
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.net.toUri
 import androidx.core.os.BundleCompat
@@ -99,6 +100,7 @@ import org.akanework.gramophone.ui.fragments.BaseFragment
 import org.akanework.gramophone.ui.fragments.GeneralSubFragment
 import org.akanework.gramophone.ui.fragments.SearchFragment
 import org.akanework.gramophone.ui.fragments.ViewPagerFragment
+import org.akanework.gramophone.logic.getFile
 import org.nift4.mediastorecompat.MediaStoreCompat
 import uk.akane.libphonograph.dynamicitem.Favorite
 import uk.akane.libphonograph.manipulator.ItemManipulator
@@ -117,6 +119,8 @@ import kotlin.time.Duration.Companion.milliseconds
 class MainActivity : BaseActivity() {
 
     companion object {
+        private const val PREF_FAVORITES_MIGRATED = "mediastore_favorites_migrated"
+        private const val KEY_FAVORITES_MIGRATION = "FavoritesMigration"
         private const val PERMISSION_READ_MEDIA_AUDIO = 100
         const val PLAYBACK_AUTO_START_FOR_FGS = "AutoStartFgs"
         const val PLAYBACK_AUTO_PLAY_ID = "AutoStartId"
@@ -359,7 +363,8 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    fun markIsFavoriteStatus(songs: List<Entry>, favorite: Boolean) {
+    fun markIsFavoriteStatus(songs: List<Entry>, favorite: Boolean,
+                             migration: Boolean = false) {
         CoroutineScope(Dispatchers.Default).launch {
             val uri = gramophoneApplication.reader.playlistListFlow.map { it.find { p -> p is
                     Favorite } }.first()?.id?.let {
@@ -370,6 +375,7 @@ class MainActivity : BaseActivity() {
                 putParcelableArrayList("Songs", ArrayList(songs))
                 putParcelable("Uri", uri)
                 putBoolean("Favorite", favorite)
+                putBoolean(KEY_FAVORITES_MIGRATION, migration)
             }
             val token = if (uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 MediaStoreCompat.needRequestAdoption(this@MainActivity, uri)
@@ -431,6 +437,8 @@ class MainActivity : BaseActivity() {
                 })
                 ItemManipulator.setPlaylistContent(this, uri, newSongs,
                     uriIn == null)
+                if (data.getBoolean(KEY_FAVORITES_MIGRATION))
+                    prefs.edit { putBoolean(PREF_FAVORITES_MIGRATED, true) }
             } catch (e: Exception) {
                 Log.e("MainActivity", Log.getThrowableString(e)!!)
                 withContext(Dispatchers.Main) {
@@ -445,6 +453,9 @@ class MainActivity : BaseActivity() {
                 }
             }
         } else {
+            // The user declined the write; don't ask again on every launch
+            if (data.getBoolean(KEY_FAVORITES_MIGRATION))
+                prefs.edit { putBoolean(PREF_FAVORITES_MIGRATED, true) }
             withContext(Dispatchers.Main) {
                 Toast.makeText(
                     this@MainActivity,
@@ -777,6 +788,48 @@ class MainActivity : BaseActivity() {
     fun onLibraryLoaded() {
         Log.i("MainActivity", "onLibraryLoaded()")
         doPlayFromIntent(intent)
+        migrateMediaStoreFavorites()
+    }
+
+    /**
+     * JAMZ used to store favorites in MediaStore's IS_FAVORITE column; since the upstream merge
+     * they are the gramophone_favourite playlist. Import the old flags once, so upgrading
+     * doesn't silently drop every favorite.
+     */
+    private fun migrateMediaStoreFavorites() {
+        // IS_FAVORITE only exists on R+, and favoriting was a no-op below R
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            prefs.getBoolean(PREF_FAVORITES_MIGRATED, false)) return
+        lifecycleScope.launch(Dispatchers.Default) {
+            val ids = hashSetOf<Long>()
+            try {
+                contentResolver.query(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Audio.Media._ID),
+                    "${MediaStore.Audio.Media.IS_FAVORITE} = 1", null, null
+                )?.use {
+                    val idColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                    while (it.moveToNext()) ids.add(it.getLong(idColumn))
+                }
+            } catch (e: Exception) {
+                Log.w("MainActivity", "reading MediaStore favorites failed", e)
+                return@launch
+            }
+            val idMap = reader.idMapFlow.first()
+            val alreadyFavorite = reader.playlistListFlow.first().find { it is Favorite }
+                ?.songList?.mapNotNullTo(hashSetOf()) { it.getFile() } ?: emptySet()
+            val songs = ids.mapNotNull { idMap[it] }
+                .filter { it.getFile() !in alreadyFavorite }
+                .mapNotNull { Entry.ofMediaItem(it) }
+            if (songs.isEmpty()) {
+                prefs.edit { putBoolean(PREF_FAVORITES_MIGRATED, true) }
+                return@launch
+            }
+            Log.i("MainActivity", "importing ${songs.size} MediaStore favorites")
+            withContext(Dispatchers.Main) {
+                markIsFavoriteStatus(songs, true, migration = true)
+            }
+        }
     }
 
     fun maybeReportFullyDrawn() {
