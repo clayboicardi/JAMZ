@@ -38,9 +38,6 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import androidx.concurrent.futures.CallbackToFutureAdapter
-import androidx.core.app.NotificationChannelCompat
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
@@ -116,6 +113,7 @@ import org.akanework.gramophone.logic.utils.LrcUtils.loadAndParseLyricsFile
 import org.akanework.gramophone.logic.utils.ReplayGainAudioProcessor
 import org.akanework.gramophone.logic.utils.ReplayGainUtil
 import org.akanework.gramophone.logic.utils.SemanticLyrics
+import org.akanework.gramophone.logic.utils.FgsFailedNotification
 import org.akanework.gramophone.logic.utils.exoplayer.EndedWorkaroundPlayer
 import org.akanework.gramophone.logic.utils.exoplayer.GramophoneExtractorsFactory
 import org.akanework.gramophone.logic.utils.exoplayer.GramophoneMediaSourceFactory
@@ -164,7 +162,6 @@ class GramophonePlaybackService : MediaLibraryService(), MediaSessionService.Lis
     private lateinit var customCommands: List<CommandButton>
     private lateinit var handler: Handler
     private lateinit var playbackHandler: Handler
-    private lateinit var nm: NotificationManagerCompat
     private lateinit var lastPlayedManager: LastPlayedManager
     private lateinit var prefs: SharedPreferences
     private var lastSentHighlightedLyric: String? = null
@@ -259,34 +256,18 @@ class GramophonePlaybackService : MediaLibraryService(), MediaSessionService.Lis
         internalPlaybackThread.start()
         playbackHandler = Handler(internalPlaybackThread.looper)
         handler = Handler(Looper.getMainLooper())
-        nm = NotificationManagerCompat.from(this)
         prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
         setListener(this)
         setMediaNotificationProvider(
             MeiZuLyricsMediaNotificationProvider(this) { lastSentHighlightedLyric }
         )
-        setForegroundServiceTimeoutMs(120000)
+        // Stay in the foreground for the maximum (10 min) after pausing. Android 17 blocks audio
+        // playback and audio focus for apps with no visible activity and no running FGS, and
+        // restarting the FGS from the background (lock screen / notification play) is not always
+        // allowed. Google's guidance is to keep the mediaPlayback FGS through pauses < 10 min.
+        setForegroundServiceTimeoutMs(DEFAULT_FOREGROUND_SERVICE_TIMEOUT_MS)
         setShowNotificationForEmptyPlayer(SHOW_NOTIFICATION_FOR_EMPTY_PLAYER_AFTER_STOP_OR_ERROR)
-        if (mayThrowForegroundServiceStartNotAllowed()
-            || mayThrowForegroundServiceStartNotAllowedMiui()
-        ) {
-            nm.createNotificationChannel(
-                NotificationChannelCompat.Builder(
-                    NOTIFY_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_HIGH
-                ).apply {
-                    setName(getString(R.string.fgs_failed_channel))
-                    setVibrationEnabled(true)
-                    setVibrationPattern(longArrayOf(0L, 200L))
-                    setLightsEnabled(false)
-                    setShowBadge(false)
-                    setSound(null, null)
-                }.build()
-            )
-        } else if (nm.getNotificationChannel(NOTIFY_CHANNEL_ID) != null) {
-            // for people who upgraded from S/S_V2 to newer version
-            nm.deleteNotificationChannel(NOTIFY_CHANNEL_ID)
-        }
-
+        FgsFailedNotification.ensureChannel(this)
         customCommands =
             listOf(
                 CommandButton.Builder(CommandButton.ICON_SHUFFLE_OFF) // shuffle currently disabled, click will enable
@@ -539,6 +520,11 @@ class GramophonePlaybackService : MediaLibraryService(), MediaSessionService.Lis
                 if (items != null) {
                     if (endedWorkaroundPlayer?.nextShuffleOrder != null)
                         throw IllegalStateException("shuffleFactory was found orphaned")
+                    // A controller (lock screen / notification playback resumption, Assistant, the
+                    // app UI) may have set media items while we were decoding the saved queue.
+                    // Don't clobber them (upstream Gramophone #903).
+                    if (lastPlayedManager.allowSavingState)
+                        return@restore
                     endedWorkaroundPlayer?.nextShuffleOrder = factory.toFactory()
                     try {
                         mediaSession?.player?.setMediaItems(
@@ -563,7 +549,6 @@ class GramophonePlaybackService : MediaLibraryService(), MediaSessionService.Lis
                         handler.post { mediaSession?.player?.prepare() }
                     }
                 }
-                lastPlayedManager.allowSavingState = true
             }
         }
         if (Flags.FAVORITE_SONGS) {
@@ -1265,6 +1250,8 @@ class GramophonePlaybackService : MediaLibraryService(), MediaSessionService.Lis
 
     override fun onTimelineChanged(timeline: Timeline, reason: @Player.TimelineChangeReason Int) {
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+            // Media items were applied (by restore or by a controller); saving is safe from now on.
+            lastPlayedManager.allowSavingState = true
             refreshMediaButtonCustomLayout()
             if (!computeRgMode(false))
                 throw IllegalStateException("unreachable, mode failed with force=false")
@@ -1412,46 +1399,10 @@ class GramophonePlaybackService : MediaLibraryService(), MediaSessionService.Lis
     }
 
     override fun onForegroundServiceStartNotAllowedException() {
+        // Upstream crashes on purpose on Android 13+ ("shouldn't be called on T+"), but the system
+        // does refuse background FGS starts on 13+ too, e.g. pressing play on the lock screen or
+        // notification after the service left the foreground. Recover instead of crashing.
         Log.w(TAG, "Failed to resume playback :/")
-        if (mayThrowForegroundServiceStartNotAllowed()
-            || mayThrowForegroundServiceStartNotAllowedMiui()
-        ) {
-            if (supportsNotificationPermission() && !hasNotificationPermission()) {
-                Log.e(
-                    TAG, Log.getThrowableString(
-                        IllegalStateException(
-                            "onForegroundServiceStartNotAllowedException shouldn't be called on T+"
-                        )
-                    )!!
-                )
-                return
-            }
-            @SuppressLint("MissingPermission") // false positive
-            nm.notify(NOTIFY_ID, NotificationCompat.Builder(this, NOTIFY_CHANNEL_ID).apply {
-                setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                setAutoCancel(true)
-                setCategory(NotificationCompat.CATEGORY_ERROR)
-                setSmallIcon(R.drawable.ic_error)
-                setContentTitle(this@GramophonePlaybackService.getString(R.string.fgs_failed_title))
-                setContentText(this@GramophonePlaybackService.getString(R.string.fgs_failed_text))
-                setContentIntent(
-                    PendingIntent.getActivity(
-                        this@GramophonePlaybackService,
-                        PENDING_INTENT_NOTIFY_ID,
-                        Intent(this@GramophonePlaybackService, MainActivity::class.java)
-                            .putExtra(MainActivity.PLAYBACK_AUTO_START_FOR_FGS, true),
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                    )
-                )
-                setVibrate(longArrayOf(0L, 200L))
-                setLights(0, 0, 0)
-                setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
-                setSound(null)
-            }.build())
-        } else {
-            handler.post {
-                throw IllegalStateException("onForegroundServiceStartNotAllowedException shouldn't be called on T+")
-            }
-        }
+        FgsFailedNotification.post(this)
     }
 }
