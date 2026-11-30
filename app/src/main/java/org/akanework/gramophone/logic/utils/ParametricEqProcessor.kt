@@ -1,6 +1,8 @@
 package org.akanework.gramophone.logic.utils
 
+import android.content.Context
 import androidx.media3.common.C
+import androidx.preference.PreferenceManager
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.Log
@@ -69,6 +71,19 @@ class ParametricEqProcessor : BaseAudioProcessor() {
      */
     fun updateConfig(config: EqConfig) {
         pendingConfig.set(config)
+    }
+
+    /**
+     * Apply the persisted Advanced EQ (if that mode is selected). Without this the parametric EQ
+     * stayed off after every service/process restart until ParametricEqActivity was reopened.
+     */
+    fun loadSavedConfig(context: Context) {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        if (prefs.getString(EqConfig.PREF_EQ_MODE, EqConfig.EQ_MODE_SIMPLE) ==
+            EqConfig.EQ_MODE_PARAMETRIC
+        ) {
+            updateConfig(EqConfig.loadFromPrefs(prefs))
+        }
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {

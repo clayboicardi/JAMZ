@@ -107,6 +107,7 @@ class GramophoneRenderFactory(
         }
         val teeProcessor = TeeAudioProcessor(VisualizerProcessor())
         val parametricEqProcessor = ParametricEqProcessor()
+        parametricEqProcessor.loadSavedConfig(context)
         ParametricEqProcessor.setInstance(parametricEqProcessor)
         builder.setAudioProcessorChain(object : AudioProcessorChain {
             override fun getAudioProcessors(inputFormat: Format): Array<out AudioProcessor> {

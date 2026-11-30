@@ -2,6 +2,8 @@ package org.akanework.gramophone
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
+import androidx.preference.PreferenceManager
+import org.robolectric.RuntimeEnvironment
 import org.akanework.gramophone.logic.utils.BandConfig
 import org.akanework.gramophone.logic.utils.EqConfig
 import org.akanework.gramophone.logic.utils.FilterType
@@ -143,6 +145,23 @@ class ParametricEqProcessorTest {
         val out = process(p, floatBuffer(input))
         assertTrue(out.all { it.isFinite() })
         assertEquals(-boost, 20 * log10(rms(out) / rms(input)), 0.5)
+    }
+
+    @Test
+    fun savedAdvancedEqIsAppliedOnStartupOnlyInParametricMode() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        config(peak(1000f, 12f)).saveToPrefs(prefs)
+
+        prefs.edit().putString("eq_mode", "simple").commit()
+        val simple = ParametricEqProcessor().apply { loadSavedConfig(context) }
+        configureAndFlush(simple, 48000, C.ENCODING_PCM_FLOAT)
+        assertEquals(0.0, gainDbAt(simple, 1000.0, 48000), 0.1)
+
+        prefs.edit().putString("eq_mode", "parametric").commit()
+        val parametric = ParametricEqProcessor().apply { loadSavedConfig(context) }
+        configureAndFlush(parametric, 48000, C.ENCODING_PCM_FLOAT)
+        assertEquals(12.0, gainDbAt(parametric, 1000.0, 48000), 0.5)
     }
 
     @Test

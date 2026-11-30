@@ -79,6 +79,11 @@ data class EqConfig(
     companion object {
         const val PREFS_KEY = "parametric_eq_config"
 
+        /** "simple" = hardware EQ (EqEffectWrapper), "parametric" = ParametricEqProcessor */
+        const val PREF_EQ_MODE = "eq_mode"
+        const val EQ_MODE_SIMPLE = "simple"
+        const val EQ_MODE_PARAMETRIC = "parametric"
+
         /** Standard 31-band ISO 1/3-octave center frequencies */
         val ISO_31_FREQUENCIES = floatArrayOf(
             20f, 25f, 31.5f, 40f, 50f, 63f, 80f, 100f, 125f, 160f,
