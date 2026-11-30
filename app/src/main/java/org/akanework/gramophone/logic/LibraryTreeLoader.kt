@@ -299,6 +299,16 @@ class LibraryTreeLoader(
         return MediaItem.Builder().setMediaId(id).setMediaMetadata(metadataBuilder.build()).build()
     }
 
+    fun getSearchResultCount(query: String): ListenableFuture<Int> =
+        scope.future(Dispatchers.Default) {
+            try {
+                searchForMediaItem(query).size
+            } catch (e: Exception) {
+                Log.w(tag, "getSearchResultCount failed for $query", e)
+                0
+            }
+        }
+
     fun getSearchResult(
         query: String, page: Int, pageSize: Int, params: LibraryParams?
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future(Dispatchers.Default) {

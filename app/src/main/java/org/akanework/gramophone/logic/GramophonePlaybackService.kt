@@ -1924,8 +1924,11 @@ class GramophonePlaybackService : MediaLibraryService(), MediaSessionService.Lis
         query: String,
         params: LibraryParams?
     ): ListenableFuture<LibraryResult<Void>> {
-        session.notifySearchResultChanged(browser, query, 0, params)
-        return Futures.immediateFuture(LibraryResult.ofVoid())
+        // Clients use the advertised count to decide whether to fetch results at all
+        return Futures.transform(libraryTreeLoader.getSearchResultCount(query), { count ->
+            session.notifySearchResultChanged(browser, query, count, params)
+            LibraryResult.ofVoid()
+        }, mainExecutor)
     }
 
     override fun onGetSearchResult(
