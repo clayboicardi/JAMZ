@@ -89,10 +89,12 @@ import org.akanework.gramophone.logic.enableEdgeToEdgeProperly
 import org.akanework.gramophone.logic.getBooleanStrict
 import org.akanework.gramophone.logic.gramophoneApplication
 import org.akanework.gramophone.logic.hasAudioPermission
+import org.akanework.gramophone.logic.hasNotificationPermission
 import org.akanework.gramophone.logic.hasScopedStorageV2
 import org.akanework.gramophone.logic.hasScopedStorageWithMediaTypes
 import org.akanework.gramophone.logic.needsMissingOnDestroyCallWorkarounds
 import org.akanework.gramophone.logic.postAtFrontOfQueueAsync
+import org.akanework.gramophone.logic.supportsNotificationPermission
 import org.akanework.gramophone.logic.ui.BaseActivity
 import org.akanework.gramophone.ui.adapters.PlaylistAdapter
 import org.akanework.gramophone.ui.components.PlayerBottomSheet
@@ -121,7 +123,9 @@ class MainActivity : BaseActivity() {
     companion object {
         private const val PREF_FAVORITES_MIGRATED = "mediastore_favorites_migrated"
         private const val KEY_FAVORITES_MIGRATION = "FavoritesMigration"
+        private const val PREF_NOTIFICATION_PERMISSION_ASKED = "notification_permission_asked"
         private const val PERMISSION_READ_MEDIA_AUDIO = 100
+        private const val PERMISSION_POST_NOTIFICATIONS = 101
         const val PLAYBACK_AUTO_START_FOR_FGS = "AutoStartFgs"
         const val PLAYBACK_AUTO_PLAY_ID = "AutoStartId"
         const val PLAYBACK_AUTO_PLAY_POSITION = "AutoStartPos"
@@ -258,6 +262,7 @@ class MainActivity : BaseActivity() {
             if (!this@MainActivity.reader.hadFirstRefresh) {
                 updateLibrary()
             } else onLibraryLoaded() // <-- when recreating activity due to rotation
+            maybeRequestNotificationPermission()
         }
         // ViewPagerFragment will call reportFullyDrawn itself, for every other fragment we'll handle it
         // (this will happen on activity recreation with non-empty fragment backstack)
@@ -852,6 +857,7 @@ class MainActivity : BaseActivity() {
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             ) {
                 updateLibrary()
+                maybeRequestNotificationPermission()
             } else {
                 maybeReportFullyDrawn() // TODO: is this still needed?
                 Toast.makeText(this, getString(R.string.grant_audio), Toast.LENGTH_LONG).show()
@@ -861,6 +867,24 @@ class MainActivity : BaseActivity() {
                 finish()
             }
         }
+    }
+
+    /**
+     * Playback notifications are shown without POST_NOTIFICATIONS, but the "tap to resume"
+     * notification posted when Android refuses a background playback start
+     * ([org.akanework.gramophone.logic.utils.FgsFailedNotification]) is not: without the
+     * permission that failure is silent. Ask once; a denial is respected and can be changed in
+     * system settings.
+     */
+    private fun maybeRequestNotificationPermission() {
+        if (!supportsNotificationPermission() || hasNotificationPermission() ||
+            prefs.getBoolean(PREF_NOTIFICATION_PERMISSION_ASKED, false)) return
+        prefs.edit { putBoolean(PREF_NOTIFICATION_PERMISSION_ASKED, true) }
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+            PERMISSION_POST_NOTIFICATIONS,
+        )
     }
 
     // ── Storage Permission Helpers (for FLAC tag editing) ──────────────
