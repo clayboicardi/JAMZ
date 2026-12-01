@@ -83,8 +83,9 @@ class PlaylistDurationTest {
         """.trimIndent())
         val read = PlaylistSerializer.read(out)
         assertEquals("Mix", read.title)
+        // File.name, not Uri.lastPathSegment: on a Windows host the path has no '/' to split on
         assertEquals(listOf("a.flac", "b.flac"),
-            read.entries.map { it.locations.first().lastPathSegment })
+            read.entries.map { File(it.locations.first().path!!).name })
     }
 
     @Test
@@ -93,8 +94,9 @@ class PlaylistDurationTest {
         val dir = tmp.newFolder()
         val out = File(dir, "list.m3u")
         out.writeText("#EXTM3U\nsong%2520mix.flac\n")
-        assertEquals(File(dir, "song%20mix.flac").path,
-            PlaylistSerializer.read(out).entries.single().locations.first().path)
+        // compare as Files: on a Windows host the Uri path is "/C:\...", which File normalizes
+        assertEquals(File(dir, "song%20mix.flac"),
+            File(PlaylistSerializer.read(out).entries.single().locations.first().path!!))
     }
 
     @Test
