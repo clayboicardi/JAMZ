@@ -24,7 +24,7 @@ Paths below are the laptop's (Windows user `clayboicardi`), where this tree was 
 
 ### Signing keys and what is on the phone
 - **`com.clayboi.player.debug`** (debug and daily builds, the one in use since Dec 2026) is signed with the laptop's debug keystore, `C:\Users\clayboicardi\.android\debug.keystore` (certificate SHA-256 starts `29:6B:06:AC`). Android will not update an app across signing keys, so the desktop must copy that file to `C:\Users\chawo\.android\debug.keystore` before it builds, or its builds will not install over the phone's copy
-- **`com.clayboi.player`** 0.10 (March 2026) is also still installed. It is a release build signed with Clay's own release key (`CN=Clay, OU=Clayboi`, SHA-256 starts `3C:69:91:7E`), not a debug key, and it is not debuggable, so its data (old settings, EQ presets, saved queue) cannot be copied out with `run-as`. Only a build signed with that keystore (the `AKANE_RELEASE_*` properties in `package.properties`) can update it in place and keep that data
+- **`com.clayboi.player`** 0.10 (March 2026), the old install, was uninstalled on Dec 1, 2026 at Clay's request; its settings, EQ presets and saved queue went with it (they could not be copied out: it was a non-debuggable release build). It was signed with Clay's own release key (`CN=Clay, OU=Clayboi`, SHA-256 starts `3C:69:91:7E`), not a debug key. That key only matters again if a build under the plain `com.clayboi.player` ID is wanted (the `AKANE_RELEASE_*` properties in `package.properties`). A copy of the old APK is kept in `Edit Logs/device-verify-2026-12-01/`
 
 ## Build & Deploy
 ```bash
@@ -99,7 +99,7 @@ app/src/main/java/org/akanework/gramophone/
 **Research doc:** `JAMZ-streaming-research.md` in project root
 **Completed features:** Custom branding, 5-band hardware EQ, 31-band parametric EQ, visualizer, spring animations, sectioned search, blurred album art backgrounds
 **On the phone:** daily build `0.11.b4af8e6` (Dec 1, 2026), verified on-device: notification/lock-screen/earbud controls, both EQs, rotation, playlists, queue restore, Bluetooth LDAC output. See the Dec 2026 entry in `Edit Logs/`
-**Open:** USB DAC signal-chain reading (postponed, the DAC is rarely used) and the optional USB DAC native-sample-rate feature that depends on it; whether to sign with the release key so the old `com.clayboi.player` install can be updated in place
+**Open:** USB DAC signal-chain reading (postponed, the DAC is rarely used) and the optional USB DAC native-sample-rate feature that depends on it
 
 ## Parametric EQ Architecture
 The 31-band parametric EQ was built in Sessions 1-4 (see `Session Blueprints/HANDOFF-EQ-SESSIONS-1-4.md`).
