@@ -78,7 +78,8 @@ class EqEffectWrapper(private val context: Context) : EffectWrapper<Equalizer>()
 
     // ── Preferences ─────────────────────────────────────────────────────
     private val prefs: SharedPreferences by lazy {
-        PreferenceManager.getDefaultSharedPreferences(context)
+        // application context: see ParametricEqProcessor.loadSavedConfig()
+        PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
     }
 
     /** Listener for UI updates when effect state changes externally. */
