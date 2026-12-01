@@ -24,6 +24,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Parcel
 import androidx.annotation.RequiresApi
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.getSystemService
 import androidx.media3.common.util.Log
 import com.google.common.util.concurrent.MoreExecutors
@@ -45,6 +46,8 @@ import java.lang.reflect.Method
 object AudioSystemHiddenApi {
     private const val TAG = "AudioSystemHiddenApi"
     private const val TRACE_TAG = "GpNativeTrace2"
+    // audio_port_type_t AUDIO_PORT_TYPE_NONE: AudioManager passes it to list ports of every type
+    private const val AUDIO_PORT_TYPE_ALL = 0
     private val libLoaded
         get() = AudioTrackHiddenApi.libLoaded
 
@@ -168,14 +171,44 @@ object AudioSystemHiddenApi {
         val hwModule: Int?, val fast: Boolean?
     )
 
+    /**
+     * Finds AudioSystem.listAudioPorts(). Android 17 added a third argument, the port type to
+     * list; older releases only have the two-argument version.
+     */
+    @VisibleForTesting
+    @Throws(NoSuchMethodException::class)
+    fun findListAudioPorts(audioSystem: Class<*>): Method = try {
+        audioSystem.getMethod(
+            "listAudioPorts", ArrayList::class.java, IntArray::class.java,
+            Int::class.javaPrimitiveType
+        )
+    } catch (_: NoSuchMethodException) {
+        audioSystem.getMethod("listAudioPorts", ArrayList::class.java, IntArray::class.java)
+    }
+
+    @VisibleForTesting
+    fun invokeListAudioPorts(method: Method, ports: ArrayList<Any?>, generation: IntArray): Int =
+        if (method.parameterTypes.size == 3)
+            method.invoke(null, ports, generation, AUDIO_PORT_TYPE_ALL) as Int
+        else
+            method.invoke(null, ports, generation) as Int
+
     @SuppressLint("PrivateApi") // sorry, not sorry...
+    private fun lookUpListAudioPorts(): Method? = try {
+        findListAudioPorts(Class.forName("android.media.AudioSystem"))
+    } catch (e: Throwable) {
+        Log.e(TAG, Log.getThrowableString(e)!!)
+        null
+    }
+
+    // looked up once: this runs on every track change, and a failed lookup should log only once
+    private val listAudioPortsFn by lazy { lookUpListAudioPorts() }
+
     private fun listAudioPorts(): Pair<List<Any>, Int>? {
         val ports = ArrayList<Any?>()
         val generation = IntArray(1)
         try {
-            Class.forName("android.media.AudioSystem").getMethod(
-                "listAudioPorts", ArrayList::class.java, IntArray::class.java
-            ).invoke(null, ports, generation) as Int
+            invokeListAudioPorts(listAudioPortsFn ?: return null, ports, generation)
         } catch (e: Throwable) {
             Log.e(TAG, Log.getThrowableString(e)!!)
             return null
