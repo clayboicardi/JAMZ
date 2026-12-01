@@ -78,7 +78,11 @@ class ParametricEqProcessor : BaseAudioProcessor() {
      * stayed off after every service/process restart until ParametricEqActivity was reopened.
      */
     fun loadSavedConfig(context: Context) {
-        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        // Must be the application context: this runs on the main thread while the playback service
+        // is created, and every other Context looks up the prefs directory on disk the first time
+        // (a StrictMode violation whose dialog stalls service start into an ANR in debug builds).
+        // The application context already has these prefs open (GramophoneApplication.onCreate).
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
         if (prefs.getString(EqConfig.PREF_EQ_MODE, EqConfig.EQ_MODE_SIMPLE) ==
             EqConfig.EQ_MODE_PARAMETRIC
         ) {
